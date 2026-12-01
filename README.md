@@ -8,9 +8,9 @@
 - [当前配置模板](configs/ablation.json)与[输出结构](输出结构.md)：配置入口、阶段目录及SHA复用规则。
 - [TODO](TODO.md)：保留的任务检查记录。
 
-## 环境安装
+## 运行环境
 
-项目使用 Python 3.12 和两套独立虚拟环境。`.venv-opd` 用于 veRL 训练，`.venv-easysteer` 用于激活提取和教师评分。GPU 运行使用 CUDA 13.0。全新安装、服务器迁移和 CPU 验收步骤见 [安装与迁移说明](INSTALL.md)。
+项目使用 Python 3.12。激活提取和教师评分使用 EasySteer，OPD 训练使用独立的 veRL 环境。按本机 NVIDIA 驱动选择兼容的 PyTorch、vLLM 和 CUDA 工具链。
 
 ## 实验入口
 

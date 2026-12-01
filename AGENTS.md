@@ -41,7 +41,7 @@ ssh zhenning@1.15.156.186
 
 ## Runtime and efficiency
 
-默认EasySteer固定前端baecd969/fork7837b07d、wheel0.29；与旧.venv-opd普通vLLM0.32隔离。使用scripts/bootstrap_easysteer.py准备，不改共享环境。
+EasySteer 固定前端 `baecd969`、fork `7837b07d` 和 vLLM 0.29，使用项目内的独立环境。按本机 NVIDIA 驱动选择匹配的 vLLM 和 PyTorch CUDA 构建。veRL 训练使用独立的 `.venv-opd`，vLLM 版本为 0.32。
 全量pending提交由引擎调度，不设置max_num_seqs或人工CUDA Graph尺寸。HF只作显式参考，不自动降级。
 两项指标共用vLLM原生logprobs/prompt_logprobs=16，额外观察token不在Top16时只保留路径似然，不加入指标。候选最多32节点，精确计算容量匹配；无完整词表缓存、字节投影或自定义概率RPC。每位置概率记录约132字节，激活另计。正文capture在内存中获取选定层/位置的BF16状态，返回后求FP32均值，仅保存池化结果/范数和SV，不将逐token隐状态落盘；池化定义不变。
 采用上游steering指纹；完整prompt评分与正文capture遵守跳过prefix读取规则。固定mask评分当前关闭prefix caching；普通无SV生成可按支持开启。
