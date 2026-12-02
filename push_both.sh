@@ -12,10 +12,15 @@ esac
 
 project_root=$(git -C "$(dirname -- "$0")" rev-parse --show-toplevel)
 cd -- "$project_root"
-runner_remote=git@github.com:YiJia-Zhu/steer-opd-runner.git
+runner_url=https://github.com/YiJia-Zhu/steer-opd-runner.git
 research_remote=$(git remote get-url --push origin)
 case "${research_remote%.git}" in
-    git@github.com:YiJia-Zhu/steer_opd|https://github.com/YiJia-Zhu/steer_opd) ;;
+    https://github.com/YiJia-Zhu/steer_opd)
+        runner_push_url="$runner_url"
+        ;;
+    git@github.com:YiJia-Zhu/steer_opd)
+        runner_push_url=git@github.com:YiJia-Zhu/steer-opd-runner.git
+        ;;
     *)
         printf '%s\n' 'origin 需要指向 YiJia-Zhu/steer_opd，请核对远端地址。' >&2
         exit 1
@@ -25,12 +30,27 @@ esac
 research_commit=$(git rev-parse --verify refs/heads/main)
 printf '完整版 main %.12s\n' "$research_commit"
 
-if [[ -z "${GIT_SSH_COMMAND:-}" ]]; then
+if [[ -z "${GIT_SSH_COMMAND:-}" && -z "${GIT_SSH:-}" ]]; then
     publisher_ssh_command=$(git config --get core.sshCommand || true)
     if [[ -n "$publisher_ssh_command" ]]; then
         export GIT_SSH_COMMAND="$publisher_ssh_command"
+    else
+        export GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=10'
     fi
 fi
+
+remote_git() {
+    local stage="$1" status=0
+    shift
+    printf '%s\n' "$stage"
+    timeout --kill-after=5s 180s env GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never git "$@" || status=$?
+    if (( status == 124 || status == 137 )); then
+        printf '%s超时，请检查到 GitHub 的网络后重试。\n' "$stage" >&2
+    elif (( status != 0 )); then
+        printf '%s失败（退出码 %d）。\n' "$stage" "$status" >&2
+    fi
+    return "$status"
+}
 
 # Start from the remote runner history and remove retired files on updates.
 mkdir -p -- "$project_root/.runtime"
@@ -39,18 +59,17 @@ trap 'rm -rf -- "$publication_work"' EXIT
 runner_archive="$publication_work/runner.tar"
 mapfile -t asset_placeholders < <(git ls-tree -r --name-only "$research_commit" -- \
     assets/datasets/.gitkeep assets/models/.gitkeep)
+printf '%s\n' '生成公开版文件快照'
 git archive --format=tar --output="$runner_archive" "$research_commit" -- \
     .gitignore src scripts runtime configs assets/metadata/Qwen3.5-35B-A3B \
     ref/easysteer_runtime/manifest.json ref/implementation_sources/rethinking_comparison.json \
     "${asset_placeholders[@]}"
 
 runner_checkout="$publication_work/runner"
-runner_clone_url="$runner_remote"
-if [[ "$publication_mode" == --check ]]; then
-    runner_clone_url=https://github.com/YiJia-Zhu/steer-opd-runner.git
-fi
-git clone --quiet --single-branch --branch main "$runner_clone_url" "$runner_checkout"
-git -C "$runner_checkout" rm -r -q -- .
+remote_git '获取公开版 main' clone --progress --depth=1 --no-tags --filter=blob:none \
+    --no-checkout --single-branch --branch main "$runner_url" "$runner_checkout"
+# The archive replaces the whole tree, so the old checkout and its blobs are unnecessary.
+git -C "$runner_checkout" read-tree --empty
 tar -xf "$runner_archive" -C "$runner_checkout" \
     --exclude='scripts/migrate_to_186.sh' \
     --exclude='scripts/backup_static_sv.sh' \
@@ -93,7 +112,7 @@ PY
 if git -C "$runner_checkout" diff --cached --quiet; then
     printf '%s\n' '公开版文件无变更。'
 else
-    git -C "$runner_checkout" diff --cached --stat
+    git -C "$runner_checkout" diff --cached --name-status --no-renames
     if [[ "$publication_mode" == --push ]]; then
         git -C "$runner_checkout" \
             -c user.name="$(git config user.name)" \
@@ -103,6 +122,8 @@ else
 fi
 
 if [[ "$publication_mode" == --push ]]; then
-    git push origin "$research_commit:refs/heads/main"
-    git -C "$runner_checkout" push origin HEAD:refs/heads/main
+    remote_git '预检完整版写权限' push --dry-run origin "$research_commit:refs/heads/main"
+    remote_git '预检公开版写权限' -C "$runner_checkout" push --dry-run "$runner_push_url" HEAD:refs/heads/main
+    remote_git '上传完整版' push --progress origin "$research_commit:refs/heads/main"
+    remote_git '上传公开版' -C "$runner_checkout" push --progress "$runner_push_url" HEAD:refs/heads/main
 fi
