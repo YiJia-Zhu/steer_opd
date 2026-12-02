@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-publication_mode="${1:---check}"
+publication_mode="${1:---push}"
 case "$publication_mode" in
     --check|--push) ;;
     *)
-        printf '用法 bash %s --check 或 --push\n' "${0##*/}" >&2
+        printf '用法 bash %s [--check | --push]\n' "${0##*/}" >&2
         exit 2
         ;;
 esac
@@ -31,7 +31,7 @@ esac
 research_commit=$(git rev-parse --verify refs/heads/main)
 printf '完整版 main %.12s\n' "$research_commit"
 if [[ "$publication_mode" == --check ]]; then
-    printf '%s\n' '当前为预览，上传请执行 bash push_both.sh --push。'
+    printf '%s\n' '当前为预览，上传请执行 bash push_both.sh。'
 fi
 
 research_git_options=()
