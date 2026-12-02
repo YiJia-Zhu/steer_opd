@@ -13,13 +13,14 @@ esac
 project_root=$(git -C "$(dirname -- "$0")" rev-parse --show-toplevel)
 cd -- "$project_root"
 runner_url=https://github.com/YiJia-Zhu/steer-opd-runner.git
+runner_ssh_url=git@github.com:YiJia-Zhu/steer-opd-runner.git
 research_remote=$(git remote get-url --push origin)
 case "${research_remote%.git}" in
     https://github.com/YiJia-Zhu/steer_opd)
         runner_push_url="$runner_url"
         ;;
     git@github.com:YiJia-Zhu/steer_opd)
-        runner_push_url=git@github.com:YiJia-Zhu/steer-opd-runner.git
+        runner_push_url="$runner_ssh_url"
         ;;
     *)
         printf '%s\n' 'origin 需要指向 YiJia-Zhu/steer_opd，请核对远端地址。' >&2
@@ -29,11 +30,24 @@ esac
 
 research_commit=$(git rev-parse --verify refs/heads/main)
 printf '完整版 main %.12s\n' "$research_commit"
+if [[ "$publication_mode" == --check ]]; then
+    printf '%s\n' '当前为预览，上传请执行 bash push_both.sh --push。'
+fi
 
+research_git_options=()
 if [[ -z "${GIT_SSH_COMMAND:-}" && -z "${GIT_SSH:-}" ]]; then
+    publication_key="$HOME/.ssh/id_ed25519_steer_opd_github"
     publisher_ssh_command=$(git config --get core.sshCommand || true)
     if [[ -n "$publisher_ssh_command" ]]; then
         export GIT_SSH_COMMAND="$publisher_ssh_command"
+    elif [[ -r "$publication_key" ]]; then
+        printf -v quoted_key '%q' "$publication_key"
+        export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10 -o IdentitiesOnly=yes -i $quoted_key"
+        if [[ "$research_remote" == https://* ]]; then
+            research_git_options=(-c "url.git@github.com:YiJia-Zhu/steer_opd.git.insteadOf=$research_remote")
+        fi
+        runner_push_url="$runner_ssh_url"
+        printf '%s\n' '使用本项目的 SSH 密钥连接 GitHub'
     else
         export GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=10'
     fi
@@ -67,7 +81,7 @@ git archive --format=tar --output="$runner_archive" "$research_commit" -- \
 
 runner_checkout="$publication_work/runner"
 remote_git '获取公开版 main' clone --progress --depth=1 --no-tags --filter=blob:none \
-    --no-checkout --single-branch --branch main "$runner_url" "$runner_checkout"
+    --no-checkout --single-branch --branch main "$runner_push_url" "$runner_checkout"
 # The archive replaces the whole tree, so the old checkout and its blobs are unnecessary.
 git -C "$runner_checkout" read-tree --empty
 tar -xf "$runner_archive" -C "$runner_checkout" \
@@ -122,8 +136,8 @@ else
 fi
 
 if [[ "$publication_mode" == --push ]]; then
-    remote_git '预检完整版写权限' push --dry-run origin "$research_commit:refs/heads/main"
+    remote_git '预检完整版写权限' "${research_git_options[@]}" push --dry-run origin "$research_commit:refs/heads/main"
     remote_git '预检公开版写权限' -C "$runner_checkout" push --dry-run "$runner_push_url" HEAD:refs/heads/main
-    remote_git '上传完整版' push --progress origin "$research_commit:refs/heads/main"
+    remote_git '上传完整版' "${research_git_options[@]}" push --progress origin "$research_commit:refs/heads/main"
     remote_git '上传公开版' -C "$runner_checkout" push --progress "$runner_push_url" HEAD:refs/heads/main
 fi
