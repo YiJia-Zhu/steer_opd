@@ -177,6 +177,7 @@ def test_native_source_generation_commits_only_top16_and_resumes_without_engine(
     c = codec(); monkeypatch.setattr(module, 'load_codecs', lambda _: {'student':c, 'teacher':c})
     vllm = ModuleType('vllm'); vllm.SamplingParams = lambda **kwargs: NS(**kwargs)
     params = ModuleType('vllm.sampling_params'); params.RequestOutputKind = NS(FINAL_ONLY='final')
+    params.RepetitionDetectionParams = NS
     monkeypatch.setitem(sys.modules,'vllm',vllm); monkeypatch.setitem(sys.modules,'vllm.sampling_params',params)
     requests = [{'id':'q', 'key':'q_0','prompt_token_ids':[7,8,9],'seed':42}]
     lp = {i:NS(logprob=-5.-.01*i,rank=i+1) for i in range(16)}
@@ -185,7 +186,7 @@ def test_native_source_generation_commits_only_top16_and_resumes_without_engine(
     class Engine:
         def generate(self,prompts,options,**kwargs):
             assert len(prompts)==len(requests) and options[0].logprobs==16
-            assert options[0].presence_penalty==2.
+            assert options[0].presence_penalty==0. and options[0].repetition_detection.min_count==8
             assert kwargs['steering'] is False
             return [output]
         def collective_rpc(self,name,args):
@@ -194,8 +195,8 @@ def test_native_source_generation_commits_only_top16_and_resumes_without_engine(
     def create(*args,**kwargs): calls.append(kwargs); return Engine()
     monkeypatch.setattr(module,'create_engine',create)
     job = {'output':'source','role':'student','model':'S0','save_rollout_top_k':16,'support_size':47,
-           'requests':requests,'max_tokens':4,'temperature':1.,'top_p':1.,'gpu_memory_utilization':.75,
-           'presence_penalty':2.}
+           'requests':requests,'max_tokens':4,'temperature':.7,'top_p':.8,'top_k':20,'gpu_memory_utilization':.75,
+           'presence_penalty':0.}
     module.generate(job)
     row=json.loads((tmp_path/'source/q_0.json').read_text())
     score=load_rollout_topk(tmp_path/'source',row,16,47)

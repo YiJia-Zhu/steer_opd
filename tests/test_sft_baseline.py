@@ -9,10 +9,13 @@ from steer_opd.experiment_runtime import StageCheckpoint
 from steer_opd.resumable_core import atomic_json, digest
 from steer_opd.retention import ALL_MODELS_LATEST_STATE, MINIMAL
 from steer_opd.sft_baseline import (
-    TokenizedAnswers, encode_example, filter_correct_teacher_answers, one_epoch_batches, teacher_answers, write_parquet,
+    TokenizedAnswers, encode_example, filter_correct_teacher_answers, one_epoch_batches, sft_config,
+    teacher_answers, write_parquet,
 )
+from steer_opd.training.checkpoint_policy import STEPWISE_LATEST_STATE
 from steer_opd.training.retention import (
-    SFT_LAYOUT, commit_checkpoint, prune_checkpoints, recover_checkpoint, validate_model_checkpoint,
+    SFT_LAYOUT, commit_checkpoint, prepare_step_checkpoint, prune_checkpoints, recover_checkpoint,
+    validate_model_checkpoint,
 )
 
 
@@ -118,23 +121,83 @@ def test_sft_expansion_skips_questions_with_conflicting_references(monkeypatch):
     assert conflicts == 1
 
 
-def test_sft_checkpoint_keeps_earlier_shards_and_only_latest_resume_state(tmp_path):
+def write_sft_checkpoint(root, step):
+    folder = root / f'global_step_{step}'
+    folder.mkdir(parents=True, exist_ok=True)
+    for rank in range(2):
+        for kind in ('model', 'optim', 'extra_state'):
+            (folder / f'{kind}_world_size_2_rank_{rank}.pt').write_bytes(b'checkpoint shard')
+        (folder / f'data_{rank}.pt').write_bytes(b'dataloader')
+    (root / 'latest_checkpointed_iteration.txt').write_text(str(step))
+    return folder
+
+
+@pytest.mark.parametrize('policy,steps,save_interval', [
+    (ALL_MODELS_LATEST_STATE, (16, 19), 16),
+    (STEPWISE_LATEST_STATE, (15, 16, 17, 18, 19), 1),
+])
+def test_sft_checkpoint_keeps_earlier_shards_and_only_latest_resume_state(tmp_path, policy, steps, save_interval):
     plan = {'binding': 'sft', 'checkpoint_layout': SFT_LAYOUT, 'settings': {'gpu_pool': [4, 5]},
-            'retention_policy': MINIMAL, 'checkpoint_retention': ALL_MODELS_LATEST_STATE}
-    tracker = tmp_path / 'latest_checkpointed_iteration.txt'
-    for step in (16, 31):
-        folder = tmp_path / f'global_step_{step}'
-        folder.mkdir()
-        for rank in range(2):
-            for kind in ('model', 'optim', 'extra_state'):
-                (folder / f'{kind}_world_size_2_rank_{rank}.pt').write_bytes(b'checkpoint shard')
-            (folder / f'data_{rank}.pt').write_bytes(b'dataloader')
-        tracker.write_text(str(step))
+            'retention_policy': MINIMAL, 'checkpoint_retention': policy, 'output': str(tmp_path),
+            'student': 'student', 'student_tokenizer': 'student', 'seed': 42}
+    plan['settings'].update(save_freq=16, total_steps=19, train_batch_size=32, max_length=32768,
+                            learning_rate=2e-5, weight_decay=1e-6, warmup_ratio=.1, scheduler='cosine',
+                            run_name='sft_test', epochs=1)
+    config = sft_config(plan)
+    assert config.trainer.save_freq == save_interval
+    assert config.trainer.resume_mode == 'auto' and config.trainer.max_ckpt_to_keep is None
+    assert list(config.checkpoint.save_contents) == list(config.checkpoint.load_contents) == ['model', 'optimizer', 'extra']
+    for step in steps:
+        if policy == STEPWISE_LATEST_STATE:
+            prepare_step_checkpoint(tmp_path, step, plan)
+        folder = write_sft_checkpoint(tmp_path, step)
         receipt = commit_checkpoint(tmp_path, step, plan)
         prune_checkpoints(tmp_path, step, plan, committed=receipt)
-    assert recover_checkpoint(tmp_path, plan) == tmp_path / 'global_step_31'
+        assert recover_checkpoint(tmp_path, plan) == folder
+        for rank in range(2):
+            assert (folder / f'data_{rank}.pt').is_file()
+    assert sorted(folder.name for folder in tmp_path.glob('global_step_*')) == ['global_step_16', 'global_step_19']
     old = tmp_path / 'global_step_16'
     assert set(validate_model_checkpoint(old, plan)['files']) == {
         'model_world_size_2_rank_0.pt', 'model_world_size_2_rank_1.pt',
     }
     assert not list(old.glob('data_*.pt')) and not list(old.glob('optim_*.pt'))
+
+
+def test_sft_restart_cleans_interrupted_save_before_workers_start(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+    from steer_opd import sft_baseline
+    from verl.utils.checkpoint.checkpoint_manager import find_latest_ckpt_path
+
+    plan = {'binding': 'sft', 'checkpoint_layout': SFT_LAYOUT, 'checkpoint_retention': STEPWISE_LATEST_STATE,
+            'retention_policy': MINIMAL, 'output': str(tmp_path), 'evaluation': {'steps': [0, 16, 17]},
+            'student': 'student', 'student_checkpoint_content_id': 'student-content',
+            'settings': {'gpu_pool': [4, 5], 'total_steps': 17, 'save_freq': 16}}
+    root = tmp_path / 'checkpoints'
+    prepare_step_checkpoint(root, 16, plan)
+    previous = write_sft_checkpoint(root, 16)
+    commit_checkpoint(root, 16, plan)
+    prepare_step_checkpoint(root, 17, plan)
+    interrupted = write_sft_checkpoint(root, 17)
+    (interrupted / 'data_1.pt').unlink()
+    with pytest.raises(ValueError, match='Incomplete'):
+        commit_checkpoint(root, 17, plan)
+
+    monkeypatch.setattr(sft_baseline, 'checkpoint_content_id', lambda _: 'student-content')
+    monkeypatch.setattr(sft_baseline, 'ResourceMonitor', lambda *a, **kw: nullcontext())
+    monkeypatch.setattr(sft_baseline, 'evaluation_complete', lambda *_: True)
+
+    def train(command, **kwargs):
+        assert '--train-worker' in command
+        assert find_latest_ckpt_path(str(root)) == str(previous)
+        assert not interrupted.exists()
+        prepare_step_checkpoint(root, 17, plan)
+        write_sft_checkpoint(root, 17)
+        receipt = commit_checkpoint(root, 17, plan)
+        prune_checkpoints(root, 17, plan, committed=receipt)
+
+    monkeypatch.setattr(sft_baseline.subprocess, 'run', train)
+    sft_baseline.execute(plan, tmp_path / 'metadata/plan.json', {'gpu_ids': [4, 5]})
+    assert recover_checkpoint(root, plan) == interrupted
+    assert validate_model_checkpoint(previous, plan)['step'] == 16
+    assert not (previous / 'data_1.pt').exists()

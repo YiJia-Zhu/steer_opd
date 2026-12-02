@@ -58,6 +58,8 @@ def test_methods_dispatch_in_order_with_separate_outputs(launch, mode, methods, 
     for args, loss in zip(calls, expected, strict=True):
         assert args[:3] == ['-m', 'steer_opd.training.verl_entry', *(mode or ['--check'])]
         assert args[args.index('--alpha') + 1] == '0'
+        assert args[args.index('--save-freq') + 1] == '16'
+        assert args[args.index('--checkpoint-retention') + 1] == 'stepwise_latest_state_v1'
         assert '--sv-bank' not in args and '--resume-from' not in args
         assert ('--reference-model' in args) == (loss == 'compass_opd')
         assert ('--anchor-coef' in args) == (loss == 'compass_opd')

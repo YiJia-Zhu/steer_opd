@@ -21,6 +21,21 @@ def test_uuid_admission_preserves_physical_gpu_order(tmp_path):
         admitted_pool({'settings':{'gpu_pool':[0,1]}},'GPU-a,GPU-b',str(token))
 
 
+def test_dedicated_gpu_admission_excludes_teacher_from_student_visibility(tmp_path):
+    token=tmp_path/'process.json'
+    uuids=['GPU-teacher','GPU-s1','GPU-s2','GPU-s3','GPU-s4']
+    token.write_text(json.dumps({'gpus':[{'index':i,'uuid':uuid} for i,uuid in enumerate(uuids)]}))
+    plan={'settings':{'teacher_gpu':0,'gpu_pool':[1,2,3,4]}}
+    admission=admitted_pool(plan,','.join(uuids[1:]),str(token))
+    assert admission['gpu_ids']==[0,1,2,3,4]
+    assert admission['gpu_uuids']==uuids
+    assert admission['teacher_gpu_uuid']=='GPU-teacher'
+    with pytest.raises(RuntimeError,match='student GPU UUIDs'):
+        admitted_pool(plan,','.join(uuids),str(token))
+    with pytest.raises(RuntimeError,match='student GPU UUIDs'):
+        admitted_pool(plan,','.join(reversed(uuids[1:])),str(token))
+
+
 def test_acceptance_cannot_expand_into_unvalidated_full_training():
     settings=VerlSettings(train_batch_size=2,total_steps=2)
     plan=build_verl_plan(read_json(ROOT/'configs/ablation.json'),settings)

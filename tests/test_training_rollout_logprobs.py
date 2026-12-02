@@ -36,7 +36,7 @@ def test_penalty_metadata_does_not_subtract_from_raw_loss_probabilities(penalty)
     attach_advantages(batch,[reply],settings)
     torch.testing.assert_close(batch.batch['advantages'],torch.tensor([[1.5,1.5,1.,0.,0.]]))
     assert batch.meta_info['steer_opd_probability_basis']==RAW_PROBABILITY_BASIS
-    assert batch.meta_info['steer_opd_raw_logprobs_are_behavior_logprobs']==(penalty==0.)
+    assert batch.meta_info['steer_opd_raw_logprobs_are_behavior_logprobs'] is False
 
 
 def test_processed_sampling_logprobs_cannot_be_relabelled_as_raw():

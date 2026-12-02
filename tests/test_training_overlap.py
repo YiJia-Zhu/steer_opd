@@ -121,7 +121,7 @@ def test_resume_monitoring_keeps_training_contract_and_checks_checkpoint_bytes()
         with pytest.raises(ValueError,match='request_seed_policy'):bind_resume_source(changed,checkpoint)
         changed=copy.deepcopy(new);changed['student_logprob_source']='fsdp_recomputed_old_policy'
         with pytest.raises(ValueError,match='student_logprob_source'):bind_resume_source(changed,checkpoint)
-        changed=copy.deepcopy(new);changed['sampling_policy']['presence_penalty']=0.
+        changed=copy.deepcopy(new);changed['sampling_policy']['presence_penalty']=0.5
         with pytest.raises(ValueError,match='presence penalty'):bind_resume_source(changed,checkpoint)
         atomic_json(oldroot/'metadata/invalid_sampling.json',{'status':'invalid'})
         with pytest.raises(ValueError,match='invalid-sampling'):bind_resume_source(new,checkpoint)

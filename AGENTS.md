@@ -1,7 +1,31 @@
 # Repository Guidelines
 
-ssh zhenning@1.15.156.186
+## 186 执行环境
+
+通过 `ssh xiegr@172.22.11.186` 登录，项目目录为 `/storage/xgr/zhuyijia/steer_opd`。
+默认使用项目内 `.venv-easysteer` 运行 EasySteer，按 `scripts/runtime_env.sh` 加载 `.venv-opd` 运行 veRL 和 CPU 回归。
+186 的 vanilla OPD 五卡布局使用 `METHODS=vanilla GPU_IDS=0,1,2,3,4 VANILLA_GPU_PROFILE=a100-4x3090 bash scripts/baselines.sh --check` 预览。物理 GPU 0（A100 80 GB）专供教师 TP1，物理 GPU 1–4（RTX 3090 24 GB）运行四个学生 FSDP2 rank 和四个 TP1 rollout 副本。2026-12-02 用户批准以该布局重启 vanilla。
+186 的 `.venv-opd` 使用 PyTorch 2.13.0+cu130。学生 FSDP2 使用的 FlashAttention 2.8.3.post2 Ampere wheel 及安装凭据保存在 `.runtime/wheelhouse/flash-attn-2.8.3.post2-cu130-cudart13-torch2.13/`。
+
+OPD 异常退出后，启动器从现有日志生成 `shared_gpu_admission/launch_*/failure.json`，记录 CUDA 断言、Top16 校验错误、可匹配的推理副本及物理 GPU，以及最多 32 个已缓存请求的解码进度。2026-12-02 五卡 vanilla 的历史故障记录见 `audit/vanilla_rollout_failure_20261202.json`。排查时可为新诊断运行设置 `STEER_OPD_TRACE_ROLLOUT_TOKENS=1`。V1 同步检查进入 logprob gather 前的采样 ID，V2 同步检查采样和 embedding 边界。发现越界时将坏值及可取得的请求信息写入本次启动的 `rollout_token_trace/worker_*.json`。正式跑分默认关闭此开关。
+`failure.json` 在训练进程异常退出后从本次日志提取首次失败阶段、出错前最近一次 GPU 采样、已提交更新数，以及 `cudaErrorInvalidResourceHandle` 对应的控制台偏移、Ray 任务和 Python 堆栈。异步 CUDA 的 Python 堆栈只代表报错位置。遇到 `student_update` 失败时，保留该批 `scorer/batch/requests/arrays`，可用 `.runtime/vanilla_rollout_probe_20261202/fsdp2_replay.py` 重放真实 token，无需重新生成或评分。`CUDA_LAUNCH_BLOCKING=1` 只用于独立诊断进程。
+同日五卡 vanilla 的 `rep8_v5_v1` 使用 `VANILLA_STUDENT_VLLM_RUNNER=v1`。GPU 3 的 V2 短测复现非法访存，关闭完整 CUDA Graph 后仍复现，V1 在同卡通过 32 条训练式 Top16 请求。该选项只应用于学生 vLLM。五卡教师使用 1800 秒模型初始化时限，以容纳慢盘下的冷启动。
+`rep8_v5_v1` 的正式首批 rollout 仍在 GPU 3 触发 CUDA gather 断言。GPU 3 的 21 GiB 显存读写及 128 条独立 V1 replay 均通过。`rep8_v6_sync` 继续用学生 V1，加 `VANILLA_VLLM_SYNC_SCHEDULING=1` 显式关闭学生异步调度，完整故障细节和对照结果见上述审计。
+`rep8_v6_sync` 又在 GPU 3 对应的副本收到非法 Top16 记录。`rep8_v7_route` 加 `VANILLA_ROLLOUT_EXCLUDE_GPU_IDS=3`，准入和 FSDP 继续使用五卡布局，两组评测与训练 rollout 只向 GPU 1、2、4 的推理副本发请求。准入 UUID 与 Ray 分配核对后会记录 `student_rollout_routes_configured`。五卡教师改用 safetensors eager 读盘，权重源保持原路径。
+`rep8_v7_route` 完成首批 128 条 rollout、教师评分和 overlap，随后 GPU 3 的 FSDP rank 在首步更新触发 `cudaErrorInvalidResourceHandle`。`rep8_v8` 用 `GPU_IDS=0,1,2,4 VANILLA_GPU_PROFILE=a100-3x3090-shared VANILLA_STUDENT_VLLM_RUNNER=v1 VANILLA_VLLM_SYNC_SCHEDULING=1` 隔离 GPU 3。A100 以 TP1 加载教师，并按原睡眠交接与三张 3090 组成四个学生 FSDP2 rank 及四个 TP1 rollout 副本。教师显存比例为 0.92，留出 A100 上休眠学生副本的占用。
+`rep8_v8` 的四卡布局跑完评测和首批采样、评分、overlap，随后在多 rank 的学生前向中再次报 `cudaErrorInvalidResourceHandle`，失败时已对齐 762268 个训练 token，提交步数为 0。此学生更新故障在不使用物理 GPU 3 时仍可复现。
+学生更新的独立重放中，关闭激活卸载或改为 CUDA 模块 eager 加载仍报错。V7/V8 使用的 FlashAttention 2.8.3.post2 用 CUDA 13 编译，却链接到系统 `libcudart.so.11.0`。执行一次 BF16 FA2 前向即可在独立进程重现同一错误。重新链接 `libcudart.so.13` 后，同一个最小对照恢复正确输出及后续 CUDA 运算。新版 wheel 位于 `.runtime/wheelhouse/flash-attn-2.8.3.post2-cu130-cudart13-torch2.13/`。启动时的 `actor_flash_attention_runtime` 记录 PyTorch CUDA 版本及扩展链接目标，已识别的主版本冲突会在加载模型前失败，且写入该次 `failure.json`。构建 FlashAttention 时，须确认链接目录有未带版本的 `libcudart.so` 指向同一工具链，再用 `readelf -d` 检查扩展实际链接的 `libcudart`。
+`rep8_v9_cudart13` 在 186 的 `.venv-opd` 安装修复版后启动，tmux 会话为 `steer-vanilla-shared4-rep8-v9`，布局继续使用物理 GPU 0、1、2、4。独立回放 V8 首批 128 条真实序列并完成一次临时更新，四个 rank 的梯度范数均为 0.4491264。诊断更新不计作正式训练步。
+`rep8_v9_cudart13` 的首批 128 条样本已完成采样、评分、overlap 并进入学生反向，随后 Ray 发现整机内存占用达到 249.56 GiB／251.52 GiB，超过 95% 阈值并终止 worker。`failure.json` 现另提取 `ray_host_oom` 和本次运行采样到的最低主机可用内存，采样继续使用现有的 15 秒心跳。
+`rep8_v10_no_act_offload` 为同一四卡布局显式设置 `VANILLA_ACTOR_ACTIVATION_OFFLOAD=0`，保留梯度检查点以及 FSDP2 参数和优化器的 CPU 卸载。关闭激活 CPU 卸载后，V9 的 128 条序列独立回放已完成一次诊断更新，四个 rank 梯度范数均为 0.4288871。正式 tmux 会话为 `steer-vanilla-shared4-rep8-v10`。
+`rep8_v10_no_act_offload` 提交了第 1 步（梯度范数 0.6506721），随后权重同步失败。第 1 步反向期间 Ray 先后杀死了全部 8 个 rollout agent、请求分发器和两台推理服务，最低可用主机内存采到 7.91 GiB。该运行的第 1 步没有到达第 16 步的计划保存点。
+`rep8_v11_resident` 恢复独立教师五卡布局，额外设置 `VANILLA_KEEP_TEACHER_RESIDENT=1 VANILLA_ACTOR_ACTIVATION_OFFLOAD=0 VANILLA_ROLLOUT_EXCLUDE_GPU_IDS=3`，沿用 V1 和同步调度。教师常驻物理 GPU 0，停止打分时返回 `idle` 待命凭据。学生使用物理 GPU 1、2、3、4 做 FSDP2，rollout 请求只路由到 GPU 1、2、4。四张 3090 已通过 128 条序列的诊断更新测试。正式 tmux 会话为 `steer-vanilla-dedicated5-rep8-v11`。
+
 ## Current authorization and experiment
+
+2026-12-02 保存策略更新：新 OPD 运行默认每步提交完整续训 checkpoint，包含模型、优化器、scheduler、RNG 和 dataloader。最新完整点通过验证并落盘后才记录该步已提交并清理旧恢复状态。每 16 步及计划末步长期保留模型归档，评测间隔仍由独立配置控制。旧冻结运行读取原有保存策略。
+
+独立 SFT 的新计划也默认每步提交完整续训 checkpoint，包含每个 rank 的 dataloader 状态。默认每 16 步及计划末步归档模型并评测，间隔由 `SAVE_EVERY` 控制。
 
 2026-11-20动态SV授权：动态分支直接使用step0冻结1024题，每步32题×4条学生rollout，并由冻结教师为同一批题各生成1条参考回答。教师参考默认最多生成2048 token，其余采样参数沿用静态step1。同一个教师关闭注入读取两组回答，按原静态定义计算教师隐空间S−T，再把本批方向注入教师沿完整学生回答评分。删除按似然分组和额外学生重读的旧动态逻辑。此次改代码、文档及CPU验证，不启动GPU或改冻结运行。
 

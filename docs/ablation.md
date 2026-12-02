@@ -2,7 +2,7 @@
 
 当前全流程使用同一1024题训练池：保留原1000题并按seed42同源补充24题，不再划分Select／Confirm。1024题共同用于SV提取、overlap及OPD；固定global／all／Slerp0.1、教师第29层，每步32题×4条回答，最多64步，每16步及末步评测裸学生，step0也评测。入口及参数见[代码框架§8.1](代码框架逻辑.md#81-环境和手动入口)。1024题overlap已完成；旧OPD在2次更新后因UTF-8文本对齐错误退出。修复通过429项CPU回归和包检查，2026-11-19已在tmux ste中以`opd_n1024_project_outputs_utf8_v2`从初始学生重跑，继续使用GPU2／3和原SV，训练输出位于项目`outputs/step_4_train/`。原冻结配置和结果保留。下文Select／Confirm及参数搜索设置属于原冻结实验，不用于新的全流程。
 
-当前新配置使用`minimal_v1`清理过程数据，并使用`all_models_latest_state_v1`保留各保存点的模型：每16步及末步的模型都保存，优化器／scheduler／RNG／dataloader状态只保留最新完整点。当前批过程数据及overlap状态滚动更新，标量曲线长期保留。历史实验输出保持原字节，模板hold不解除；细则见[代码框架§8.5](代码框架逻辑.md#85-最小保留策略)。
+OPD 默认使用 `minimal_v1` 清理过程数据，并使用 `stepwise_latest_state_v1` 每步提交完整的续训 checkpoint。最新完整保存点包含模型、优化器、scheduler、RNG 和 dataloader 状态。每 16 步及计划末步长期保留模型，旧归档的续训状态在更新的完整 checkpoint 提交后清理。当前批数据和 overlap 状态滚动更新，标量曲线长期保留。细则见[代码框架§8.5](代码框架逻辑.md#85-最小保留策略)。
 
 从 2026-11-20 的新训练运行开始，step 0、每次定期评测及末步评测的 530 条回答写到训练目录的 `evaluation/responses/step_<步>.jsonl`。每行仅含冻结题号 `question_id`、原题面 `question` 和完整回答 `text`，与该步的准确率来自同一次生成。已冻结的 `verbatim_v3` 继续使用原评测设置。
 
@@ -35,7 +35,7 @@ bash scripts/run_dynamic_sv.sh --run --gpu-ids 4,5 --run-name opd_dynamic_st_see
 | `sft` | 复用 step 1 正常结束且最终答案通过判分的教师回答，从初始 Qwen3-4B 全参数训练，只在教师回答与结尾 EOS 上计算交叉熵 | `sft_n1024_correct_seed42_v1` |
 | `sft_opd` | 从 SFT step 32 开始，用当前学生采样和原生教师评分做标准 OPD | `opd_from_sft32_seed42_v1` |
 
-OPD 基线的评分请求均传入 `steering=False`。CompassOPD 复用项目按论文实现的 loss 和文本对齐，在本项目共同的初始学生上比较。参考模型和锚定系数分别由 `REFERENCE_MODEL`、`ANCHOR_COEF` 设置。[目标函数](Steering_OPD_完整研究方案.md#94-后续训练loss默认传统opd可选steercompassopd)
+OPD 基线的评分请求均传入 `steering=False`。CompassOPD 复用项目按论文实现的 loss 和文本对齐，在本项目共同的初始学生上比较。参考模型和锚定系数分别由 `REFERENCE_MODEL`、`ANCHOR_COEF` 设置。[目标函数](Steering_OPD_方案V1.md#94-后续训练loss默认传统opd可选steercompassopd)
 
 ```bash
 bash scripts/baselines.sh --check                            # CPU 预览两组
@@ -59,7 +59,7 @@ CompassOPD 论文先在 OpenThoughts-114k 上用强教师替换原答案，只�
 
 参考表按完整题面的 SHA256 绑定 OpenMathInstruct-2 的 `expected_answer`。原始数学题沿用数据集标准答案，增强题采用数据集的多数投票参考答案。可用 `SFT_REFERENCE_ANSWERS` 指定同格式参考表，用 `SFT_TEACHER_DIR` 指定同一题池的其他已提交教师生成。
 
-默认用 VERL FSDP 全参数训练一轮，AdamW 学习率 `2e-5`、weight decay `1e-6`、cosine 调度和 10% warmup，总序列上限 32768 token。每步最多 32 条，默认步数按筛选后的样本数确定。`SFT_TOTAL_STEPS=32` 可指定一轮分成 32 次更新。默认评测 step 0、每 16 步及末步，每次保存 530 条完整回答和准确率。SFT 的保存及评测间隔用 `SAVE_EVERY` 设置。
+默认用 VERL FSDP 全参数训练一轮，AdamW 学习率 `2e-5`、weight decay `1e-6`、cosine 调度和 10% warmup，总序列上限 32768 token。每步最多 32 条，默认步数按筛选后的样本数确定。`SFT_TOTAL_STEPS=32` 可指定一轮分成 32 次更新。每步保存完整续训状态，校验落盘后清理上一份。默认每 16 步及末步归档模型权重，并在 step 0 和各归档步评测，每次保存 530 条完整回答和准确率。归档和评测间隔用 `SAVE_EVERY` 设置。
 
 ### SFT 独立扩充至 4096 题
 
@@ -288,7 +288,7 @@ TEACHER_ABLATION=1 SCHEME_IDS=5,7 bash scripts/run_ablation.sh --check
 
 师生输出位于各参数的step1/teacher与step1/student，每题一个JSON，text字段为生成正文；100题和1000题分别在各自PARAM_NAME下。当前仅计算分布overlap，不做近似答案准确率评测。
 
-完整定义和例子见[overlap.md](overlap.md)及[完整研究稿§12.2](Steering_OPD_完整研究方案.md#122-两种跨family-overlap并行记录)。固定前缀指标变化只表示即时干预，不代表学习收益。
+完整定义和例子见[overlap.md](overlap.md)及[完整研究稿§12.2](Steering_OPD_方案V1.md#122-两种跨family-overlap并行记录)。固定前缀指标变化只表示即时干预，不代表学习收益。
 
 两项指标的源值只算一次并以概率/对齐SHA绑定缓存。阈值采用分数count、排序和累计计数，支持overlap与P_overlap，保留原严格比较和最接近20%的规则。已用255484个select位置验证：两项阈值及100题实际mask与原实现完全一致。static_overlap组只在select上校准阈值，按gate_metric冻结strict-< mask，confirm沿用；rank_metric显式决定排名，默认均overlap，两指标始终分别记录。source_overlap模式仅输出原始分布与图；当前panel模式按预先固定的select/confirm规则评分，结果交用户检查。
 
@@ -346,7 +346,7 @@ step0保存数据；step1分别保存teacher／student；step2按reader保存cap
 
 ## OPD训练路线与执行记录
 
-默认traditional OPD，可选CompassOPD；方法公式见[研究方案§9.4](Steering_OPD_完整研究方案.md#94-后续训练loss默认传统opd可选steercompassopd)，当前共同参数、两卡分时布局、每step生成／评分／overlap／更新／评测和操作命令统一见[代码框架逻辑](代码框架逻辑.md)。此处仅记录执行范围与历史身份。
+默认traditional OPD，可选CompassOPD；方法公式见[研究方案§9.4](Steering_OPD_方案V1.md#94-后续训练loss默认传统opd可选steercompassopd)，当前共同参数、两卡分时布局、每step生成／评分／overlap／更新／评测和操作命令统一见[代码框架逻辑](代码框架逻辑.md)。此处仅记录执行范围与历史身份。
 
 用户已授权并执行过`verl_traditional_opd_st_T29_slerp0.1_seed42_shared2_formal_v5_seed42to45`：初始Qwen3-4B、传统OPD、教师S−T／global／all、层29／Slerp.1、两张空闲卡共享。该次执行采用每题四个seed42／43／44／45，跨题／批次复用；不按回答正确性筛选，不开启baseline比较、退火或其他超参数训练。种子策略与重跑边界见[重跑审计](../audit/training_rollout_seed_slots_restart_20261117.json)。
 

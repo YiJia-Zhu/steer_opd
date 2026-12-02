@@ -29,8 +29,10 @@ def test_minimal_plan_keeps_checkpoints_and_only_the_configured_evaluation_archi
     plan=build_verl_plan(cfg,VerlSettings(monitor_evaluation=True,monitor_overlap=True))
     result=verl_overrides(plan)
     assert plan['retention_policy']==MINIMAL and plan['schema'].endswith('_v8')
-    assert plan['checkpoint_retention']=='all_models_latest_state_v1'
-    assert result['trainer.save_freq']==16 and result['trainer.test_freq']==16
+    assert plan['checkpoint_retention']=='stepwise_latest_state_v1'
+    assert plan['settings']['save_freq']==16
+    assert result['trainer.save_freq']==1 and result['trainer.test_freq']==16
+    assert result['actor_rollout_ref.actor.checkpoint.save_contents']==['model','optimizer','extra']
     assert result['trainer.logger']==['console','tensorboard']
     assert result['trainer.max_actor_ckpt_to_keep'] is None  # project rotates after commit
     assert result['trainer.rollout_data_dir'] is None
@@ -82,7 +84,7 @@ def test_batch_cleanup_refuses_foreign_or_linked_data(tmp_path,plan,attack):
 def test_batch_release_requires_completed_handover_and_pending_update(tmp_path,plan):
     from steer_opd.training.scorer_client import ScorerClient
     client=object.__new__(ScorerClient);client.plan=plan;client.folder=tmp_path/'scorer'
-    client.roles=['teacher'];client.states={'teacher':'awake'};client.shared_phase=False
+    client.roles=['teacher'];client.states={'teacher':'awake'};client.idle_states={'teacher':'asleep'};client.shared_phase=False
     client.pending_request={'request_id':'batch','payload_sha256':'sha'}
     reset_batch_workspace(client.folder,plan)
     with pytest.raises(RuntimeError):client.release_batch(1)

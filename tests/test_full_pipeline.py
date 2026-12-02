@@ -46,7 +46,7 @@ def test_same_steering_parameters_reach_preparation_and_training(launcher, opera
     assert command[command.index('--total-steps')+1]=='64'
     assert command[command.index('--evaluation-freq')+1]=='16'
     assert command[command.index('--save-freq')+1]=='16'
-    assert command[command.index('--checkpoint-retention')+1]=='all_models_latest_state_v1'
+    assert command[command.index('--checkpoint-retention')+1]=='stepwise_latest_state_v1'
 
 
 @pytest.mark.parametrize('options', [

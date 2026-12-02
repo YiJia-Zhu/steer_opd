@@ -37,7 +37,7 @@ def main():
     for entry in read(metadata/'source_manifest.json')['files']:
         assert sha(metadata/entry['path'])==entry['sha256'],entry['path']
     docs = list((ROOT/'docs').glob('*.md'))
-    assert {'README.md','ablation.md','代码框架逻辑.md','sources.md','overlap.md','Steering_OPD_完整研究方案.md'} <= {p.name for p in docs}
+    assert {'README.md','ablation.md','代码框架逻辑.md','sources.md','overlap.md','Steering_OPD_方案V1.md'} <= {p.name for p in docs}
     md_files = [ROOT/'README.md',ROOT/'AGENTS.md',ROOT/'TODO.md',ROOT/'输出结构.md',*docs,
                 ROOT/'ref/README.md',ROOT/'ref/archive/README.md']
     links=0

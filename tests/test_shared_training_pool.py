@@ -4,10 +4,11 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from steer_opd.training.sleep_engine import FrozenEngineResidency
+from steer_opd.training.sleep_engine import FrozenEngineResidency,frozen_idle_state
 from steer_opd.training.shared_pool import SharedCheckpointManager,SharedPoolHandover
 from steer_opd.training.rethinking_defaults import defaults,inherited_overrides
-from steer_opd.training.verl_plan import VerlSettings,build_verl_plan,verl_overrides
+from steer_opd.training.verl_plan import (A100_2X3090_GPU_PROFILE,A100_4X3090_GPU_PROFILE,
+    SHARED_A100_3X3090_GPU_PROFILE,VerlSettings,build_verl_plan,verl_overrides)
 from steer_opd.training.verl_adapter import token_reward_direct
 from steer_opd.resumable_core import ROOT,read_json
 
@@ -19,6 +20,20 @@ class FakeEngine:
         self.calls.append('teacher_to_cpu');self.asleep=True
     def wake_up(self):self.calls.append('teacher_to_gpu');self.asleep=False
     def is_sleeping(self):return self.asleep
+
+
+def test_actor_activation_offload_override_keeps_other_training_options():
+    config = read_json(ROOT / 'configs/ablation.json')
+    options = {'gpu_profile': SHARED_A100_3X3090_GPU_PROFILE, 'gpu_pool': (0, 1, 2, 4)}
+    original = build_verl_plan(config, VerlSettings(**options))
+    adjusted = build_verl_plan(config, VerlSettings(**options, actor_activation_offload=False))
+    original_overrides = verl_overrides(original)
+    adjusted_overrides = verl_overrides(adjusted)
+    activation_key = 'actor_rollout_ref.model.enable_activation_offload'
+    assert {key for key in adjusted_overrides if adjusted_overrides[key] != original_overrides.get(key)} == {activation_key}
+    assert original_overrides[activation_key] is True
+    assert adjusted_overrides[activation_key] is False
+    assert adjusted['settings']['actor_activation_offload'] is False
 
 
 class FakeScorer:
@@ -43,6 +58,34 @@ def test_teacher_releases_weights_and_kv_before_next_student_phase():
     residency.sleep();assert residency.state=='asleep'
     residency.wake();assert residency.state=='awake'
     residency.sleep();assert calls==['teacher_to_cpu','teacher_to_gpu','teacher_to_cpu']
+
+
+@pytest.mark.parametrize(('profile', 'students'), [
+    (A100_2X3090_GPU_PROFILE, (1, 4)),
+    (A100_4X3090_GPU_PROFILE, (1, 2, 3, 4)),
+])
+def test_dedicated_teacher_stays_on_gpu_between_requests(profile, students):
+    from steer_opd.training.scorer_service import scorer_startup_seconds,scorer_tp
+    config = read_json(ROOT / 'configs/ablation.json')
+    settings = VerlSettings(gpu_profile=profile, gpu_pool=students, teacher_gpu=0, keep_teacher_resident=True)
+    plan = build_verl_plan(config, settings)
+    overrides = verl_overrides(plan)
+    assert plan['settings']['teacher_gpu'] == 0 and plan['settings']['gpu_pool'] == list(students)
+    assert overrides['trainer.n_gpus_per_node'] == len(students)
+    assert overrides['actor_rollout_ref.actor.strategy'] == 'fsdp2'
+    assert scorer_tp(plan['settings'], 'teacher') == 1
+    assert scorer_startup_seconds(plan, 'teacher') == 1800
+    with pytest.raises(ValueError, match='dedicated teacher GPU'):
+        VerlSettings(keep_teacher_resident=True)
+    calls = []
+    residency = FrozenEngineResidency(FakeEngine(calls), idle_state=frozen_idle_state(plan, 'teacher'))
+    residency.sleep()
+    assert residency.state == 'idle'
+    residency.wake()
+    assert residency.state == 'awake'
+    residency.sleep()
+    assert residency.state == 'idle' and not calls
+    assert frozen_idle_state(plan, 'reference') == 'asleep'
 
 
 def test_failed_sleep_is_not_reported_as_success():
@@ -108,6 +151,7 @@ def test_official_defaults_and_explicit_length_retention_adaptations():
     plan=build_verl_plan(read_json(ROOT/'configs/ablation.json'))
     cfg=verl_overrides(plan);official=defaults()
     adapted={'data.max_response_length':16384,'actor_rollout_ref.rollout.max_model_len':17408,
+             'actor_rollout_ref.rollout.top_p':0.8,'actor_rollout_ref.rollout.top_k':20,
              'trainer.log_val_generations':0}
     for key,value in inherited_overrides().items():
         assert cfg[key]==adapted.get(key,value),(key,cfg[key],value)
@@ -118,7 +162,8 @@ def test_official_defaults_and_explicit_length_retention_adaptations():
     assert cfg['trainer.total_training_steps']==64 and cfg['trainer.total_epochs']==2
     assert cfg['actor_rollout_ref.rollout.n']==official['actor_rollout_ref.rollout.n']==4
     assert cfg['actor_rollout_ref.rollout.gpu_memory_utilization']==.8
-    assert official['trainer.save_freq']==20 and cfg['trainer.save_freq']==16
+    assert official['trainer.save_freq']==20 and cfg['trainer.save_freq']==1
+    assert plan['settings']['save_freq']==16
     assert cfg['actor_rollout_ref.actor.fsdp_config.param_offload'] is True
     assert cfg['actor_rollout_ref.actor.fsdp_config.optimizer_offload'] is True
     assert plan['resource_mode']=='shared_two_gpu' and plan['settings']['gpu_pool']==[0,1]

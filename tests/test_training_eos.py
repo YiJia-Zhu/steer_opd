@@ -95,11 +95,12 @@ def test_eos_training_uses_real_native_ids_and_only_sampled_stop_positions(tmp_p
     assert positions[-1] == len(native[0]['prompt_token_ids']) + len(teacher_body) - 1
 
     monkeypatch.setitem(sys.modules, 'vllm', NS(SamplingParams=NS))
+    monkeypatch.setitem(sys.modules, 'vllm.sampling_params', NS(RepetitionDetectionParams=NS))
     top16 = {token: NS(rank=rank, logprob=-math.log(32))
              for rank, token in enumerate(range(50000, 50016), start=1)}
 
     def score_once(inputs, params, **kwargs):
-        assert params.prompt_logprobs == 16 and params.ignore_eos
+        assert params.prompt_logprobs == 16 and params.ignore_eos and params.repetition_detection.min_count == 8
         outputs = []
         for row, engine_input in zip(native, inputs, strict=True):
             prefix, ids = row['prompt_token_ids'], row['token_ids']

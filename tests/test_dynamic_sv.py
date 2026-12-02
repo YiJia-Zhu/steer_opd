@@ -60,7 +60,8 @@ def test_reference_generation_deduplicates_questions_and_preserves_order(dynamic
             for q, token in [('b', 6), ('a', 5)] for _ in range(4)]
     groups = dynamic.group_rollouts(rows, batch_size=2, rollout_n=4)
     fake_module(monkeypatch, 'vllm', SamplingParams=NS)
-    fake_module(monkeypatch, 'vllm.sampling_params', RequestOutputKind=NS(FINAL_ONLY='final'))
+    fake_module(monkeypatch, 'vllm.sampling_params', RequestOutputKind=NS(FINAL_ONLY='final'),
+                RepetitionDetectionParams=NS)
     sampling = {'n': 1, 'temperature': 1., 'top_p': 1., 'top_k': -1,
                 'presence_penalty': 2., 'seed': 42, 'max_tokens': 16}
     calls = []
@@ -69,6 +70,7 @@ def test_reference_generation_deduplicates_questions_and_preserves_order(dynamic
         calls.append(prompts)
         assert opts['steering'] is False
         assert all(getattr(params, k) == v for k, v in sampling.items())
+        assert params.repetition_detection.min_count == 8
         assert params.stop_token_ids == [1] and params.allowed_token_ids == [0, 1, 3]
         return [NS(prompt_token_ids=r['prompt_token_ids'],
                    outputs=[NS(text=f"Teacher {r['prompt_token_ids'][0]}")]) for r in prompts]
@@ -184,7 +186,8 @@ def test_dynamic_preview_uses_step_zero_and_online_teacher_references(
     assert plan['phase_order'] == ['student_rollout', 'teacher_reference_generation', 'teacher_sv_capture',
                                    'dynamic_sv_teacher_scoring', 'student_update']
     assert plan['sv_reference_sampling'] == {'n': 1, 'temperature': 1., 'top_p': 1., 'top_k': -1,
-                                               'presence_penalty': 2., 'seed': 42, 'max_tokens': expected_limit}
+                                               'presence_penalty': 2., 'seed': 42, 'max_tokens': expected_limit,
+                                               'repetition_detection': {'min_pattern_size': 1, 'max_pattern_size': 64, 'min_count': 8}}
     assert f'_Tref{expected_limit}_' in plan['settings']['run_name']
     assert (plan['settings']['max_response_length'], plan['settings']['sv_max_context_len']) == (16384, 2048)
     assert plan['settings']['sv_bank'] is None and plan['assets']['sv_bank_sha256'] is None

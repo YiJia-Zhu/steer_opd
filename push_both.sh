@@ -5,7 +5,7 @@ publication_mode="${1:---check}"
 case "$publication_mode" in
     --check|--push) ;;
     *)
-        printf '%s\n' '用法 bash publish_both.sh --check 或 --push' >&2
+        printf '用法 bash %s --check 或 --push\n' "${0##*/}" >&2
         exit 2
         ;;
 esac
@@ -13,8 +13,9 @@ esac
 project_root=$(git -C "$(dirname -- "$0")" rev-parse --show-toplevel)
 cd -- "$project_root"
 runner_remote=git@github.com:YiJia-Zhu/steer-opd-runner.git
-case "$(git remote get-url --push origin)" in
-    git@github.com:YiJia-Zhu/steer_opd.git|https://github.com/YiJia-Zhu/steer_opd.git) ;;
+research_remote=$(git remote get-url --push origin)
+case "${research_remote%.git}" in
+    git@github.com:YiJia-Zhu/steer_opd|https://github.com/YiJia-Zhu/steer_opd) ;;
     *)
         printf '%s\n' 'origin 需要指向 YiJia-Zhu/steer_opd，请核对远端地址。' >&2
         exit 1
@@ -23,10 +24,6 @@ esac
 
 research_commit=$(git rev-parse --verify refs/heads/main)
 printf '完整版 main %.12s\n' "$research_commit"
-if ! git cat-file -e "$research_commit:INSTALL.md" 2>/dev/null; then
-    printf '%s\n' '本地 main 尚未包含 INSTALL.md。请先将安装文档和需要发布的改动提交到 main。' >&2
-    exit 1
-fi
 
 if [[ -z "${GIT_SSH_COMMAND:-}" ]]; then
     publisher_ssh_command=$(git config --get core.sshCommand || true)
@@ -43,7 +40,7 @@ runner_archive="$publication_work/runner.tar"
 mapfile -t asset_placeholders < <(git ls-tree -r --name-only "$research_commit" -- \
     assets/datasets/.gitkeep assets/models/.gitkeep)
 git archive --format=tar --output="$runner_archive" "$research_commit" -- \
-    .gitignore INSTALL.md src scripts runtime configs assets/metadata/Qwen3.5-35B-A3B \
+    .gitignore src scripts runtime configs assets/metadata/Qwen3.5-35B-A3B \
     ref/easysteer_runtime/manifest.json ref/implementation_sources/rethinking_comparison.json \
     "${asset_placeholders[@]}"
 
@@ -60,7 +57,15 @@ tar -xf "$runner_archive" -C "$runner_checkout" \
     --exclude='scripts/migrate_ablation_outputs.py' \
     --exclude='scripts/register_ablation_artifacts.py' \
     --exclude='scripts/validate_package.py'
-mv -- "$runner_checkout/INSTALL.md" "$runner_checkout/README.md"
+cat > "$runner_checkout/README.md" <<'README'
+# Steering-assisted OPD Runner
+
+项目使用 Python 3.12。激活提取和教师评分使用 EasySteer，OPD 训练使用独立的 veRL 环境。按本机 NVIDIA 驱动选择兼容的 PyTorch、vLLM 和 CUDA 工具链。EasySteer 的固定版本见[源码清单](ref/easysteer_runtime/manifest.json)。
+
+在[配置模板](configs/ablation.json)中设置 EasySteer 解释器及本地模型、数据路径。CPU 编排和训练解释器可用 `STEER_OPD_PYTHON` 指定。
+
+准备好环境和所需数据后，运行 `bash scripts/run_ablation.sh --check` 预览配置。
+README
 
 git -C "$runner_checkout" add -A
 python3 - "$runner_checkout" <<'PY'

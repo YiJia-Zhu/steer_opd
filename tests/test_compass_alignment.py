@@ -314,7 +314,8 @@ def test_campaign_builds_fixed_and_annealed_candidates_and_native_generation_pro
         assert stage['execution_hold'] == cfg['execution_hold']
         assert stage['execution_blockers'] == cfg['execution_blockers']
         assert 'max_num_seqs' not in stage and 'batch_size' not in stage
-    assert source['save_rollout_top_k'] == 16 and source['temperature'] == 1 and source['tensor_parallel_size'] == 1
+    assert source['save_rollout_top_k'] == 16 and source['tensor_parallel_size'] == 1
+    assert (source['temperature'], source['top_p'], source['top_k'], source['presence_penalty']) == (.7,.8,20,0.)
     assert teacher['tensor_parallel_size'] == 2 and teacher['support_size'] != source['support_size']
     job = make_base_job(cfg, real_codecs, 'rows.json')
     assert job['execution_hold'] == cfg['execution_hold']

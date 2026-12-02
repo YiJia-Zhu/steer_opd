@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from steer_opd.resumable_core import read_json
-from steer_opd.training.rollout_seeds import SEED_FIELD,SeededRolloutManager,trajectory_seeds
+from steer_opd.training.rollout_seeds import MAX_NEW_TOKENS_FIELD,SEED_FIELD,SeededRolloutManager,trajectory_seeds
 from steer_opd.generation_policy import PRESENCE_FIELD
 
 
@@ -86,7 +86,7 @@ def test_missing_seed_echo_or_universally_duplicate_responses_fail(tmp_path,wron
         manager.generate_sequences(batch)
 
 
-def test_four_async_requests_keep_distinct_seeds_and_temperature_one(monkeypatch):
+def test_four_async_requests_keep_distinct_seeds_and_student_sampling(monkeypatch):
     batch_fixture()  # Activate the pinned VERL import without any GPU work.
     from verl.experimental.agent_loop.single_turn_agent_loop import SingleTurnAgentLoop
     from steer_opd.training.verl_agent import TrajectorySeedAgentLoop
@@ -95,13 +95,36 @@ def test_four_async_requests_keep_distinct_seeds_and_temperature_one(monkeypatch
         seen.append(dict(params));return NS(extra_fields={})
     monkeypatch.setattr(SingleTurnAgentLoop,'run',generate)
     agent=object.__new__(TrajectorySeedAgentLoop);shared={'temperature':1.,'seed':42}
-    async def run():return await asyncio.gather(*(agent.run(shared,**{SEED_FIELD:seed,PRESENCE_FIELD:2.}) for seed in range(42,46)))
+    async def run():return await asyncio.gather(*(agent.run(shared,**{
+        SEED_FIELD:seed,PRESENCE_FIELD:2.,MAX_NEW_TOKENS_FIELD:1024,
+    }) for seed in range(42,46)))
     outputs=asyncio.run(run())
     assert [row['seed'] for row in seen]==[42,43,44,45]
-    assert all(row['temperature']==1. for row in seen) and shared=={'temperature':1.,'seed':42}
+    assert all((row['temperature'],row['top_p'],row['top_k']) == (.7,.8,20) for row in seen)
+    assert all(row['repetition_detection'].min_count == 8 for row in seen)
+    assert all(row['max_tokens'] == 1024 for row in seen)
+    assert shared=={'temperature':1.,'seed':42}
     assert [result.extra_fields[SEED_FIELD] for result in outputs]==[42,43,44,45]
     assert all(row['presence_penalty']==2. for row in seen)
     assert [result.extra_fields[PRESENCE_FIELD] for result in outputs]==[2.]*4
+
+
+@pytest.mark.parametrize('validate,kind,expected', [(False,'train',4096),(True,'eval',8192)])
+def test_driver_assigns_the_generation_cap_before_dispatch(tmp_path,validate,kind,expected):
+    batch = batch_fixture()
+    batch.meta_info['validate'] = validate
+    plan = plan_fixture(tmp_path)
+    plan['settings'].update(max_response_length=4096, evaluation_max_response_length=8192)
+
+    class Manager:
+        def generate_sequences(self,inputs):
+            fields = inputs.non_tensor_batch
+            assert fields[MAX_NEW_TOKENS_FIELD].tolist() == [expected] * len(inputs)
+            return NS(non_tensor_batch=fields, batch={'responses':torch.arange(16).reshape(8,2)})
+
+    SeededRolloutManager(Manager(),plan).generate_sequences(batch)
+    audit = read_json(tmp_path/f'metadata/rollout_seeds/{kind}_step_000001.json')
+    assert audit['max_new_tokens'] == expected
 
 
 @pytest.mark.parametrize('echo',[None,0.,float('nan')])

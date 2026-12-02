@@ -4,9 +4,11 @@ from pathlib import Path
 import pytest
 
 from steer_opd.retention import MINIMAL,ALL_MODELS_LATEST_STATE
+from steer_opd.training.checkpoint_policy import STEPWISE_LATEST_STATE
 from steer_opd.resumable_core import atomic_json,read_json
 from steer_opd.training.retention import (MODEL_RECEIPT,STATE_RETIREMENT,commit_checkpoint,
-    validate_checkpoint,validate_model_checkpoint,prune_checkpoints,recover_checkpoint)
+    prepare_step_checkpoint, restore_step_checkpoint_history, validate_checkpoint,validate_model_checkpoint,
+    prune_checkpoints,recover_checkpoint)
 
 
 @pytest.fixture
@@ -50,6 +52,92 @@ def test_all_saved_models_survive_and_only_latest_state_is_resumable(tmp_path,pl
             assert (folder/STATE_RETIREMENT).is_file()
             with pytest.raises(ValueError,match='changed'):validate_checkpoint(folder,plan)
     assert recover_checkpoint(root,plan)==root/'global_step_64'
+
+
+def test_each_step_is_resumable_and_only_periodic_models_are_archived(tmp_path,plan):
+    plan['checkpoint_retention'] = STEPWISE_LATEST_STATE
+    plan['settings'].update(save_freq=16, total_steps=19)
+    root = tmp_path/'checkpoints'
+    for step in (15, 16, 17, 18, 19):
+        prepare_step_checkpoint(root, step, plan)
+        folder = write_checkpoint(root, step)
+        commit = commit_checkpoint(root, step, plan)
+        prune_checkpoints(root, step, plan, committed=commit)
+        assert recover_checkpoint(root, plan) == folder
+        assert len(list((folder/'actor').glob('optim_*.pt'))) == 2
+        assert len(list((folder/'actor').glob('extra_state_*.pt'))) == 2
+        assert (folder/'data.pt').exists()
+    archive = root/'global_step_16'
+    assert sorted(p.name for p in root.glob('global_step_*')) == ['global_step_16', 'global_step_19']
+    assert (archive/STATE_RETIREMENT).exists()
+    assert not (archive/'data.pt').exists() and not list((archive/'actor').glob('optim_*.pt'))
+    assert validate_model_checkpoint(archive, plan)['step'] == 16
+    assert validate_model_checkpoint(folder, plan)['step'] == 19
+
+
+def test_restart_uses_previous_commit_after_interrupted_stepwise_save(tmp_path,plan):
+    plan['checkpoint_retention'] = STEPWISE_LATEST_STATE
+    plan['settings'].update(save_freq=16, total_steps=64)
+    root = tmp_path/'checkpoints'
+    target = root/'global_step_1'
+    target.mkdir(parents=True)
+    (target/'checkpoint.owner.json.tmp.42').write_text('')
+    prepare_step_checkpoint(root, 1, plan)
+    tracker = root/'latest_checkpointed_iteration.txt'
+    tracker.write_text('')
+    saved = recover_checkpoint(root, plan)
+    assert saved is None
+    restore_step_checkpoint_history(root, saved, plan)
+    assert not (root/'global_step_1').exists()
+
+    prepare_step_checkpoint(root, 1, plan)
+    prior = write_checkpoint(root, 1)
+    commit_checkpoint(root, 1, plan)
+    prepare_step_checkpoint(root, 2, plan)
+    interrupted = write_checkpoint(root, 2)
+    (interrupted/'actor/optim_world_size_2_rank_1.pt').unlink()
+    with pytest.raises(ValueError, match='Incomplete'):
+        commit_checkpoint(root, 2, plan)
+    saved = recover_checkpoint(root, plan)
+    assert saved == prior
+    restore_step_checkpoint_history(root, saved, plan)
+    assert tracker.read_text() == '1'
+    assert prior.is_dir() and not interrupted.exists()
+    prepare_step_checkpoint(root, 2, plan)
+
+
+@pytest.mark.parametrize('step,test_freq,evaluated,validate,epochs', [
+    (9, 16, False, False, 1),
+    (16, 16, False, True, 1),
+    (16, 16, True, False, 1),
+    (19, 16, False, True, 0),
+    (19, 16, True, False, 0),
+    (19, -1, False, False, 0),
+])
+def test_resume_obeys_evaluation_and_training_boundaries(
+        tmp_path, monkeypatch, step, test_freq, evaluated, validate, epochs):
+    from inspect import getclosurevars
+    import sys
+    from types import SimpleNamespace
+    from steer_opd.training.verl_trainer import task_runner_class
+
+    monkeypatch.setitem(sys.modules, 'ray', SimpleNamespace(remote=lambda cls: cls))
+    monkeypatch.setitem(sys.modules, 'verl.trainer.main_ppo_v0', SimpleNamespace(BaseTaskRunner=object))
+    monkeypatch.setitem(sys.modules, 'verl.trainer.ppo.ray_trainer', SimpleNamespace(RayPPOTrainer=object))
+    trainer = getclosurevars(task_runner_class().run).nonlocals['SteerTrainer']()
+    config = SimpleNamespace(test_freq=test_freq, total_epochs=1, resume_mode='resume_path')
+    trainer.config = SimpleNamespace(trainer=config)
+    trainer.log_folder = tmp_path / 'logs'
+    trainer.train_dataloader = range(32)
+    trainer.total_training_steps = 19
+    if evaluated:
+        atomic_json(tmp_path / f'evaluation/metrics/step_{step}.json', {'accuracy': 0.5})
+
+    trainer._configure_checkpoint_resume(step)
+
+    assert config.resume_mode == 'auto'
+    assert config.val_before_train is validate
+    assert config.total_epochs == epochs
 
 
 def test_failed_model_receipt_cannot_retire_previous_complete_save(tmp_path,plan,monkeypatch):
@@ -135,7 +223,7 @@ def test_symlinked_checkpoint_state_is_not_cleaned(tmp_path,plan):
 def test_handover_acks_are_consumed_without_a_history(tmp_path,plan):
     from steer_opd.training.scorer_client import ScorerClient
     client=object.__new__(ScorerClient);client.plan=plan;client.folder=tmp_path/'scorer'
-    client.states={'teacher':'asleep'};client.shared_phase=True
+    client.states={'teacher':'asleep'};client.idle_states={'teacher':'asleep'};client.shared_phase=True
     def reply(predicate):
         command=read_json(client.folder/'control/teacher.json')
         atomic_json(client.folder/'acks'/f"{command['command_id']}.json",{

@@ -1,0 +1,624 @@
+{
+  "schema": "steer_opd_training_failure_v1",
+  "exit_code": 1,
+  "driver_pid": 1095263,
+  "gpu_admission": [
+    {
+      "index": 0,
+      "uuid": "GPU-c9b6e117-55d0-4384-fb2a-b295f9eeecc0",
+      "name": "NVIDIA A100-SXM4-80GB",
+      "memory_mib": 17,
+      "utilization": 0,
+      "has_compute_process": false,
+      "project_owned": false,
+      "driver_version": "580.178.04"
+    },
+    {
+      "index": 1,
+      "uuid": "GPU-4da4ebd2-488d-8c88-36de-d3e46a790a4f",
+      "name": "NVIDIA GeForce RTX 3090",
+      "memory_mib": 18,
+      "utilization": 0,
+      "has_compute_process": false,
+      "project_owned": false,
+      "driver_version": "580.178.04"
+    },
+    {
+      "index": 2,
+      "uuid": "GPU-1d8f6481-554e-a5e4-1790-46d463c69139",
+      "name": "NVIDIA GeForce RTX 3090",
+      "memory_mib": 18,
+      "utilization": 0,
+      "has_compute_process": false,
+      "project_owned": false,
+      "driver_version": "580.178.04"
+    },
+    {
+      "index": 3,
+      "uuid": "GPU-eb0db7f5-5fc6-688a-65dc-0b890f870370",
+      "name": "NVIDIA GeForce RTX 3090",
+      "memory_mib": 18,
+      "utilization": 0,
+      "has_compute_process": false,
+      "project_owned": false,
+      "driver_version": "580.178.04"
+    },
+    {
+      "index": 4,
+      "uuid": "GPU-9beb6d05-48aa-38c9-9c99-61cba731f44b",
+      "name": "NVIDIA GeForce RTX 3090",
+      "memory_mib": 18,
+      "utilization": 0,
+      "has_compute_process": false,
+      "project_owned": false,
+      "driver_version": "580.178.04"
+    }
+  ],
+  "packages": {
+    "vllm": "0.32.0",
+    "torch": "2.13.0+cu130",
+    "triton": "3.7.1",
+    "transformers": "5.16.1",
+    "ray": "2.55.1",
+    "flash-attn": "2.8.3.post2"
+  },
+  "last_resources": {
+    "time": "2026-12-02T01:14:14.744039+08:00",
+    "gpus": [
+      {
+        "index": 0,
+        "uuid": "GPU-c9b6e117-55d0-4384-fb2a-b295f9eeecc0",
+        "memory_mib": 1205,
+        "utilization_percent": 0
+      },
+      {
+        "index": 1,
+        "uuid": "GPU-4da4ebd2-488d-8c88-36de-d3e46a790a4f",
+        "memory_mib": 19391,
+        "utilization_percent": 100
+      },
+      {
+        "index": 2,
+        "uuid": "GPU-1d8f6481-554e-a5e4-1790-46d463c69139",
+        "memory_mib": 19589,
+        "utilization_percent": 100
+      },
+      {
+        "index": 3,
+        "uuid": "GPU-eb0db7f5-5fc6-688a-65dc-0b890f870370",
+        "memory_mib": 449,
+        "utilization_percent": 0
+      },
+      {
+        "index": 4,
+        "uuid": "GPU-9beb6d05-48aa-38c9-9c99-61cba731f44b",
+        "memory_mib": 19581,
+        "utilization_percent": 100
+      }
+    ]
+  },
+  "rollout_token_trace_enabled": false,
+  "committed_updates_this_attempt": 0,
+  "last_committed_step_this_attempt": null,
+  "last_completed_evaluation_this_attempt": 0,
+  "recent_phases": [
+    {
+      "time": "2026-12-02T00:48:32.710294+08:00",
+      "event": "phase_end",
+      "phase": "frozen_scorer_service_initialization",
+      "status": "completed"
+    },
+    {
+      "time": "2026-12-02T00:48:44.651264+08:00",
+      "event": "phase_start",
+      "phase": "student_model_and_rollout_initialization"
+    },
+    {
+      "time": "2026-12-02T00:56:20.882078+08:00",
+      "event": "phase_end",
+      "phase": "student_model_and_rollout_initialization",
+      "status": "completed"
+    },
+    {
+      "time": "2026-12-02T00:56:20.916558+08:00",
+      "event": "phase_start",
+      "phase": "student_initial_offload"
+    },
+    {
+      "time": "2026-12-02T00:56:21.019982+08:00",
+      "event": "phase_end",
+      "phase": "student_initial_offload",
+      "status": "completed"
+    },
+    {
+      "time": "2026-12-02T00:56:21.364233+08:00",
+      "event": "phase_start",
+      "phase": "checkpoint_load"
+    },
+    {
+      "time": "2026-12-02T00:56:21.395272+08:00",
+      "event": "phase_end",
+      "phase": "checkpoint_load",
+      "status": "completed"
+    },
+    {
+      "time": "2026-12-02T00:56:21.425250+08:00",
+      "event": "phase_start",
+      "phase": "student_rollout_weight_sync"
+    },
+    {
+      "time": "2026-12-02T00:56:29.919874+08:00",
+      "event": "phase_end",
+      "phase": "student_rollout_weight_sync",
+      "status": "completed"
+    },
+    {
+      "time": "2026-12-02T00:56:29.960859+08:00",
+      "event": "phase_start",
+      "phase": "bare_student_benchmark_evaluation",
+      "step": 0
+    },
+    {
+      "time": "2026-12-02T01:14:05.990732+08:00",
+      "event": "phase_end",
+      "phase": "bare_student_benchmark_evaluation",
+      "status": "completed",
+      "step": 0
+    },
+    {
+      "time": "2026-12-02T01:14:08.961614+08:00",
+      "event": "phase_start",
+      "phase": "frozen_scorer_process_shutdown"
+    },
+    {
+      "time": "2026-12-02T01:14:15.122821+08:00",
+      "event": "phase_end",
+      "phase": "frozen_scorer_process_shutdown",
+      "status": "completed"
+    },
+    {
+      "time": "2026-12-02T01:14:16.523683+08:00",
+      "event": "phase_end",
+      "phase": "verl_training_job",
+      "status": "failed"
+    },
+    {
+      "time": "2026-12-02T01:14:16.570283+08:00",
+      "event": "phase_start",
+      "phase": "ray_model_process_shutdown"
+    },
+    {
+      "time": "2026-12-02T01:14:18.911228+08:00",
+      "event": "phase_end",
+      "phase": "ray_model_process_shutdown",
+      "status": "completed"
+    }
+  ],
+  "driver_error": "RayTaskError(EngineDeadError)(EngineDeadError('EngineCore encountered an issue. See stack trace (above) for the root cause.', 'EngineCore encountered an issue. See stack trace (above) for the root cause.', 'EngineCore encountered an issue. See stack trace (above) for the root cause.', 'EngineCore encountered an issue. See stack trace (above) for the root cause.'))",
+  "console_evidence": {
+    "sampler_logprobs_warning": {
+      "byte_offset": 99910,
+      "message": "(vLLMHttpServer pid=1107229) WARNING:2026-12-02 01:14:06,579:The recorded head size 16 is smaller than the effective sampling top_k=20; increase rollout.topk_log_probs to record more sampler tokens. Actual support may still fit after top_p/min_p truncation. Effective request: temperature=0.7, top_p=0.8, min_p=0.0."
+    },
+    "cuda_index_assert": {
+      "byte_offset": 100235,
+      "message": "(vLLMHttpServer pid=1107237) /storage/xgr/zhuyijia/steer_opd/.cache/torchinductor/ba/cbabjpu7n6zuj4yoqxqr6q4y5epnbay2bb4mvxulxfx4lok4f63l.py:37: unknown: block: [18,0,0], thread: [384,0,0] Assertion `index out of bounds: 0 <= tmp1 < 151936` failed."
+    },
+    "cuda_device_assert": {
+      "byte_offset": 252702,
+      "message": "(vLLMHttpServer pid=1107237) torch.AcceleratorError: CUDA error: device-side assert triggered"
+    },
+    "vllm_scheduler_dump": {
+      "byte_offset": 262756,
+      "message": "(vLLMHttpServer pid=1107237) (EngineCore pid=1108790) ERROR 12-02 01:14:08 [dump_input.py:79] Dumping scheduler output for model execution: SchedulerOutput(scheduled_new_reqs=[], scheduled_cached_reqs=CachedRequestData(req_ids=['819b55992c884baab1888f234c74bf96-994a6e7e', 'ff319097d6cc4e22b4feb254b3faa7fa-b7d2a3a6', 'f0b1e1192ee4455ab9e5d4949e79ea48-a6821bd5', '34291b05cd604035ad352bcd99e3c189-8e7114c7', '19c9c6343a38490d960ef6ad23001fb1-9d83c0ea', '73679e9a3f454da48516bfbde0f8776e-a7c94c36', '0e41f4d53d8441519228daa6c02f492f-9d1d2cb4', 'cd2b91a075cd466f99a1d516812edcc3-b9db8932', '6c96c7e80fd04ee2a1f1c4405d8b62c2-99978ec3', 'f473231f619e4c378bd0f07dbc531f8a-beb93a91', '4d9c0e2dc9f24591baae665b75f30b03-9d8a588d', 'e33d5599215c4c68b86f36d987d2f0f2-94edbba8', 'dedca23f233e4afab03d40fd88c2d293-b7ddeaac', '2917dbf5a82c4bb0a935d330b14727ff-8256de3e', '8b7f7c1bf91e42759568313dddc43b82-9c620849', 'eeec1e732c1245e3bf0a2fc00dd348b5-99e46945', '2e37315aa9df457db980550c5f4cab78-be0d94b5', 'bccadea77aff443181338f0bf706325e-8576ec3e', '87d8882552e542178fd260399afebcb0-8c7607bd', '909b98cf350f4b2bb88dc19e97a8e983-a01ae2a9', 'cf30028aeaa44c03879a980fbaf42dd9-beabbf9d', '25847b4f498a44fdbd3deaac329b750d-8f51f031', 'bd79015ffbd84dc0b8cdbc1936bf853d-9b3eee9e', 'f489c97e3ba7437b9cf8d25c514594c6-ad5ce768', '2d3487ca008a4d14b086bb4341a2fd5d-884b5dac', '4457f4ae141d4e948deee1205891c62d-86a9564c', '4eff912d1aea4ca786d234ce5c38bfae-83b09986', '9de666d477484aeba01cb8a1efb1140f-b07a89c1', '9d78ce1aad0e4ef4858492fca3519823-a7e4175b', '0ba6306b5e4d4f31a1ab39b25bd0b81a-bcd5121f', '23df206cd5364175b52afadf4530db7a-90745640', 'ec0614c785d349dc818bf370afafbb06-8cbc9778'],resumed_req_ids=set(),new_token_ids_lens=[],all_token_ids_lens={},new_block_ids=[None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None, None],num_computed_tokens=[95, 93, 169, 122, 153, 122, 187, 115, 141, 106, 141, 139, 123, 126, 119, 126, 129, 133, 185, 133, 107, 99, 104, 94, 198, 142, 119, 198, 142, 110, 157, 145],num_output_tokens=[37, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35, 35]), num_scheduled_tokens={2917dbf5a82c4bb0a935d330b14727ff-8256de3e: 1, bd79015ffbd84dc0b8cdbc1936bf853d-9b3eee9e: 1, 2d3487ca008a4d14b086bb4341a2fd5d-884b5dac: 1, f473231f619e4c378bd0f07dbc531f8a-beb93a91: 1, dedca23f233e4afab03d40fd88c2d293-b7ddeaac: 1, ec0614c785d349dc818bf370afafbb06-8cbc9778: 1, 9de666d477484aeba01cb8a1efb1140f-b07a89c1: 1, bccadea77aff443181338f0bf706325e-8576ec3e: 1, 4d9c0e2dc9f24591baae665b75f30b03-9d8a588d: 1, cf30028aeaa44c03879a980fbaf42dd9-beabbf9d: 1, 9d78ce1aad0e4ef4858492fca3519823-a7e4175b: 1, 0ba6306b5e4d4f31a1ab39b25bd0b81a-bcd5121f: 1, 23df206cd5364175b52afadf4530db7a-90745640: 1, 909b98cf350f4b2bb88dc19e97a8e983-a01ae2a9: 1, 0e41f4d53d8441519228daa6c02f492f-9d1d2cb4: 1, cd2b91a075cd466f99a1d516812edcc3-b9db8932: 1, 6c96c7e80fd04ee2a1f1c4405d8b62c2-99978ec3: 1, 19c9c6343a38490d960ef6ad23001fb1-9d83c0ea: 1, f489c97e3ba7437b9cf8d25c514594c6-ad5ce768: 1, 2e37315aa9df457db980550c5f4cab78-be0d94b5: 1, ff319097d6cc4e22b4feb254b3faa7fa-b7d2a3a6: 1, 25847b4f498a44fdbd3deaac329b750d-8f51f031: 1, 87d8882552e542178fd260399afebcb0-8c7607bd: 1, e33d5599215c4c68b86f36d987d2f0f2-94edbba8: 1, 34291b05cd604035ad352bcd99e3c189-8e7114c7: 1, eeec1e732c1245e3bf0a2fc00dd348b5-99e46945: 1, 8b7f7c1bf91e42759568313dddc43b82-9c620849: 1, 73679e9a3f454da48516bfbde0f8776e-a7c94c36: 1, 4457f4ae141d4e948deee1205891c62d-86a9564c: 1, f0b1e1192ee4455ab9e5d4949e79ea48-a6821bd5: 1, 4eff912d1aea4ca786d234ce5c38bfae-83b09986: 1, 819b55992c884baab1888f234c74bf96-994a6e7e: 1}, total_num_scheduled_tokens=32, scheduled_spec_decode_tokens={}, scheduled_encoder_inputs={}, finished_req_ids=[], free_encoder_mm_hashes=[], scheduled_encoder_input_stats=null, preempted_req_ids=[], has_structured_output_requests=false, pending_structured_output_tokens=false, num_invalid_spec_tokens=null, kv_connector_metadata=null,"
+    },
+    "vllm_engine_dead": {
+      "byte_offset": 273955,
+      "message": "(vLLMHttpServer pid=1107237) (MainProcess pid=1107237) ERROR 12-02 01:14:08 [async_llm.py:906] vllm.v1.engine.exceptions.EngineDeadError: EngineCore encountered an issue. See stack trace (above) for the root cause."
+    }
+  },
+  "vllm_scheduler": {
+    "no_new_requests": true,
+    "scheduled_tokens": 32,
+    "cached_requests": 32,
+    "cached_output_tokens_range": [
+      35,
+      37
+    ]
+  },
+  "plan": {
+    "binding": "078e7e7f43d874470a5386b24b165b73dec695a28a016c5dcbb2e11655a82742",
+    "student": "assets/models/Qwen3-4B",
+    "sampling_policy": {
+      "version": "controlled_student_sampling_raw_model_scores_v2",
+      "temperature": 0.7,
+      "top_p": 0.8,
+      "top_k": 20,
+      "presence_penalty": 0.0,
+      "repetition_detection": {
+        "min_pattern_size": 1,
+        "max_pattern_size": 64,
+        "min_count": 8
+      },
+      "probability_basis": "raw_model_logprobs_before_sampling_transforms",
+      "raw_logprobs_are_behavior_logprobs": false,
+      "loss": "sampled_raw_model_opd_on_controlled_rollouts",
+      "importance_correction": "none",
+      "note": "Sampling uses temperature and truncation. OPD and Top16 use raw model probabilities."
+    },
+    "resource_mode": "dedicated_teacher_four_student"
+  },
+  "logs": {
+    "console.log": {
+      "path": "outputs/step_4_train/ablation/T_Qwen3.5-35B-A3B_S_Qwen3-4B/OpenThoughts3-1.2M/shared/opd_n1024_vanilla_a100_4x3090_seed42_rep8_v2/logs/console.log",
+      "attempt_start_byte": 50349
+    },
+    "training_events.jsonl": {
+      "path": "outputs/step_4_train/ablation/T_Qwen3.5-35B-A3B_S_Qwen3-4B/OpenThoughts3-1.2M/shared/opd_n1024_vanilla_a100_4x3090_seed42_rep8_v2/logs/training_events.jsonl",
+      "attempt_start_byte": 83509
+    }
+  },
+  "historical_admission_receipt": "outputs/step_4_train/ablation/T_Qwen3.5-35B-A3B_S_Qwen3-4B/OpenThoughts3-1.2M/shared/opd_n1024_vanilla_a100_4x3090_seed42_rep8_v2/shared_gpu_admission/launch_7f8b3c05b03e/process.json",
+  "package_inventory_source": "installed project environment at time of audit",
+  "failing_kernel": {
+    "role": "student rollout",
+    "path": ".cache/torchinductor/ba/cbabjpu7n6zuj4yoqxqr6q4y5epnbay2bb4mvxulxfx4lok4f63l.py",
+    "line": 37,
+    "sha256": "fdb81b2f5c34a6e2bbe7aa7754c9007fceb0ece9300dd4c8c250033919d42a02",
+    "name": "triton_red_fused__to_copy_embedding_rms_norm_t_0",
+    "valid_token_range": [
+      0,
+      151935
+    ],
+    "invalid_token_id": null
+  },
+  "training_prompt_token_check": {
+    "prompts": 1024,
+    "min_id": 0,
+    "max_id": 151668,
+    "out_of_range": 0
+  },
+  "unresolved": "The previous sampled value and the value read by the failing decode slot were not recorded.",
+  "replay_follow_up": {
+    "source_run": "opd_n1024_vanilla_a100_4x3090_seed42_rep8_v4",
+    "inputs": "positions 64–95 of frozen step-1 question and seed allocation, exact sampler settings",
+    "diagnostic_generation_limit": 96,
+    "cases": [
+      {
+        "gpu": 1,
+        "runner": "v2",
+        "cudagraph": "full_and_piecewise",
+        "trace": false,
+        "exit_code": 0,
+        "completed_requests": 32,
+        "cuda_illegal_address": false,
+        "log": ".runtime/vanilla_rollout_probe_20261202/gpu1_control/stdout.log"
+      },
+      {
+        "gpu": 3,
+        "runner": "v2",
+        "cudagraph": "full_and_piecewise",
+        "trace": true,
+        "exit_code": 1,
+        "completed_requests": null,
+        "cuda_illegal_address": true,
+        "log": ".runtime/vanilla_rollout_probe_20261202/gpu3_trace/stdout.log"
+      },
+      {
+        "gpu": 2,
+        "runner": "v2",
+        "cudagraph": "full_and_piecewise",
+        "trace": true,
+        "exit_code": 0,
+        "completed_requests": 32,
+        "cuda_illegal_address": false,
+        "log": ".runtime/vanilla_rollout_probe_20261202/gpu2_trace_control/stdout.log"
+      },
+      {
+        "gpu": 3,
+        "runner": "v2",
+        "cudagraph": "piecewise",
+        "trace": false,
+        "exit_code": 1,
+        "completed_requests": null,
+        "cuda_illegal_address": true,
+        "log": ".runtime/vanilla_rollout_probe_20261202/gpu3_piecewise/stdout.log"
+      },
+      {
+        "gpu": 3,
+        "runner": "v1",
+        "cudagraph": "full_and_piecewise",
+        "trace": false,
+        "exit_code": 0,
+        "completed_requests": 32,
+        "cuda_illegal_address": false,
+        "log": ".runtime/vanilla_rollout_probe_20261202/gpu3_v1/stdout.log"
+      }
+    ],
+    "deployment_retry": "opd_n1024_vanilla_a100_4x3090_seed42_rep8_v5_v1"
+  },
+  "extended_follow_up": {
+    "v1_formal_failure": "outputs/step_4_train/ablation/T_Qwen3.5-35B-A3B_S_Qwen3-4B/OpenThoughts3-1.2M/shared/opd_n1024_vanilla_a100_4x3090_seed42_rep8_v5_v1/shared_gpu_admission/launch_f203ff93e5ff/failure.json",
+    "failed_physical_gpu": 3,
+    "failing_worker_pid": 1320338,
+    "kernel_error": "CUDA ScatterGatherKernel index out of bounds",
+    "scheduler": {
+      "no_new_requests": true,
+      "scheduled_tokens": 32,
+      "cached_requests": 32,
+      "cached_output_tokens_range": [
+        579,
+        581
+      ]
+    },
+    "comparison_runs": {
+      "gpu3_memory": {
+        "log": ".runtime/vanilla_rollout_probe_20261202/gpu3_memory/stdout.log",
+        "exit_code": 0,
+        "telemetry": [
+          {
+            "gib": 21.0,
+            "pattern": 0,
+            "mismatches": 0
+          },
+          {
+            "gib": 21.0,
+            "pattern": 1,
+            "mismatches": 0
+          },
+          {
+            "gib": 21.0,
+            "pattern": 2,
+            "mismatches": 0
+          },
+          {
+            "gib": 21.0,
+            "pattern": 3,
+            "mismatches": 0
+          }
+        ]
+      },
+      "gpu3_v1_long": {
+        "log": ".runtime/vanilla_rollout_probe_20261202/gpu3_v1_long/stdout.log",
+        "exit_code": 0,
+        "telemetry": []
+      },
+      "gpu1_v1_long": {
+        "log": ".runtime/vanilla_rollout_probe_20261202/gpu1_v1_long/stdout.log",
+        "exit_code": 0,
+        "telemetry": []
+      },
+      "gpu3_v1_full_async": {
+        "log": ".runtime/vanilla_rollout_probe_20261202/gpu3_v1_full_async/stdout.log",
+        "exit_code": 0,
+        "telemetry": [
+          {
+            "seconds": 54.943833069875836,
+            "tokens": 97936,
+            "token_digest": "b898db08da0f04b356461f63a8f67bad1cbb66d9be61aa67f286215e9c6c50f5"
+          }
+        ]
+      },
+      "gpu1_v1_full_sync": {
+        "log": ".runtime/vanilla_rollout_probe_20261202/gpu1_v1_full_sync/stdout.log",
+        "exit_code": 0,
+        "telemetry": [
+          {
+            "seconds": 60.345742295030504,
+            "tokens": 98136,
+            "token_digest": "1ece66f6aed229737efc840723bbda99df329b899ee472396fbded1edd06d4fd"
+          }
+        ]
+      }
+    },
+    "retry": "opd_n1024_vanilla_a100_4x3090_seed42_rep8_v6_sync",
+    "reason": "Exclude asynchronous scheduling while keeping Top16, sampler, training settings and CUDA Graph capture."
+  },
+  "rollout_route_follow_up": {
+    "v1_sync_formal_failure": "outputs/step_4_train/ablation/T_Qwen3.5-35B-A3B_S_Qwen3-4B/OpenThoughts3-1.2M/shared/opd_n1024_vanilla_a100_4x3090_seed42_rep8_v6_sync/shared_gpu_admission/launch_0430336ff1f3/failure.json",
+    "failed_physical_gpu": 3,
+    "gpu_mapping_source": "console.log vLLMHttpServer replica_rank 2 and admission GPU UUID for physical GPU 3",
+    "failure_validation": "RayTaskError(ValueError)(ValueError('sampler top-k ids must be nonnegative and log-probs must be finite or -inf'))",
+    "committed_updates": 0,
+    "retry": "opd_n1024_vanilla_a100_4x3090_seed42_rep8_v7_route",
+    "serving_gpu_ids": [
+      1,
+      2,
+      4
+    ],
+    "student_fsdp_gpu_ids": [
+      1,
+      2,
+      3,
+      4
+    ],
+    "teacher_gpu_id": 0
+  },
+  "actor_failure_follow_up": {
+    "formal_failure": "outputs/step_4_train/ablation/T_Qwen3.5-35B-A3B_S_Qwen3-4B/OpenThoughts3-1.2M/shared/opd_n1024_vanilla_a100_4x3090_seed42_rep8_v7_route/shared_gpu_admission/launch_1b2f769e1b50/failure.json",
+    "failed_physical_gpu": 3,
+    "failed_fsdp_rank": 2,
+    "failed_worker_pid": 1453023,
+    "failed_step": 1,
+    "act_error": "RayTaskError(AcceleratorError)(AcceleratorError(\"CUDA error: invalid resource handle\\nSearch for `cudaErrorInvalidResourceHandle' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.\\nFor more detailed error information, run with CUDA_LOG_FILE=stderr\\n\"))",
+    "first_batch_completed_rollouts": 128,
+    "retry": "opd_n1024_vanilla_a100_shared_3x3090_seed42_rep8_v8",
+    "excluded_physical_gpu_ids": [
+      3
+    ],
+    "student_fsdp_gpu_ids": [
+      0,
+      1,
+      2,
+      4
+    ],
+    "teacher_gpu_id": 0,
+    "teacher_memory_fraction": 0.92
+  },
+  "actor_failure_with_gpu3_excluded": {
+    "formal_failure": "outputs/step_4_train/ablation/T_Qwen3.5-35B-A3B_S_Qwen3-4B/OpenThoughts3-1.2M/shared/opd_n1024_vanilla_a100_shared_3x3090_seed42_rep8_v8/shared_gpu_admission/launch_9b967e5fe731/failure.json",
+    "evaluated_step": 0,
+    "math500_accuracy": 0.832,
+    "aime2025_accuracy": 0.16666666666666666,
+    "student_fsdp_gpu_ids": [0, 1, 2, 4],
+    "excluded_physical_gpu_ids": [3],
+    "first_batch_completed_rollouts": 128,
+    "first_batch_status": "rollout logprob validation, teacher scoring, GPU handover and CPU Top16 overlap completed",
+    "failed_phase": "student_update",
+    "failed_step": 1,
+    "failed_at": "2026-12-02T07:46:38.646883+08:00",
+    "failed_after_seconds": 5.623518622014672,
+    "valid_tokens": 762268,
+    "committed_updates": 0,
+    "first_console_error_byte": 80802,
+    "first_reported_ray_worker_pid": 1584309,
+    "additional_failed_workers_include": [1584307],
+    "error": "CUDA error: invalid resource handle",
+    "reported_frames": ["verl/utils/activation_offload.py:462", "transformers/models/qwen3/modeling_qwen3.py:316"],
+    "diagnosis": "The actor forward failure recurs across other ranks without GPU 3. The asynchronous Python stack identifies where the error surfaced.",
+    "independent_fsdp2_replay": {
+      "driver": ".runtime/vanilla_rollout_probe_20261202/fsdp2_replay.py",
+      "console": ".runtime/vanilla_rollout_probe_20261202/actor_fsdp2_baseline_blocking/logs/console.log",
+      "gpu_ids": [0, 1, 2, 4],
+      "rows_per_rank": 2,
+      "token_lengths_by_rank": [[16503, 16501], [16519, 16491], [16537, 16495], [16519, 16503]],
+      "inputs": "real prompt and response IDs from the failed V8 scoring request, synthetic nonzero advantages",
+      "cuda_launch_blocking": true,
+      "activation_offload": true,
+      "gradient_checkpointing": true,
+      "result": "All four ranks reproduced cudaErrorInvalidResourceHandle in the first actor forward at Qwen3's residual addition. No vLLM server, teacher, evaluation or Ray placement was involved.",
+      "formal_optimizer_updates": 0
+    },
+    "runtime_link_diagnosis": {
+      "actor_probe_without_activation_offload": ".runtime/vanilla_rollout_probe_20261202/actor_fsdp2_no_activation_offload_blocking/logs/console.log",
+      "actor_probe_with_eager_cuda_module_loading": ".runtime/vanilla_rollout_probe_20261202/actor_fsdp2_eager_modules_blocking/logs/console.log",
+      "result_in_both_actor_probes": "All four ranks still failed with cudaErrorInvalidResourceHandle.",
+      "cuda_driver_api": "cuLaunchKernel returned CUDA_ERROR_INVALID_HANDLE (400)",
+      "pytorch_stack": "at::native::gpu_kernel_impl_nocast<CUDAFunctor_add<BFloat16>> at CUDALoops.cuh:349 (vector length 4)",
+      "pytorch_cuda": "13.0",
+      "flash_attention_version": "2.8.3.post2",
+      "original_flash_attention_link": "libcudart.so.11.0",
+      "original_flash_attention_loaded_runtime": "/usr/lib/x86_64-linux-gnu/libcudart.so.11.5.117",
+      "standalone_add": {
+        "lazy_console": ".runtime/vanilla_rollout_probe_20261202/bf16_add_LAZY/logs/console.log",
+        "eager_console": ".runtime/vanilla_rollout_probe_20261202/bf16_add_EAGER/logs/console.log",
+        "passed_cases": 32,
+        "shapes": "one batch, up to 16537 tokens, hidden size 2560"
+      },
+      "minimal_flash_attention_reproducer": {
+        "script": ".runtime/vanilla_rollout_probe_20261202/flash_attention_add_probe.py",
+        "console": ".runtime/vanilla_rollout_probe_20261202/flash_attention_add_original/logs/console.log",
+        "expected_constant_attention_output": 0.5,
+        "observed_output": 0.0,
+        "result": "Import alone passed. Executing a BF16 causal FA2 forward made the later PyTorch CUDA operation report the invalid handle, with and without vLLM invariant kernels."
+      },
+      "corrected_flash_attention_reproducer": {
+        "wheel": ".runtime/wheelhouse/flash-attn-2.8.3.post2-cu130-cudart13-torch2.13/flash_attn-2.8.3.post2-cp312-cp312-linux_x86_64.whl",
+        "wheel_sha256": "b40006aa574683c8a891d10420408ae0a6e73bb19982741b8c23d5fd8fa6b357",
+        "elf": ".runtime/wheelhouse/flash-attn-2.8.3.post2-cu130-cudart13-torch2.13/elf.txt",
+        "linked_cudart": "libcudart.so.13",
+        "console": ".runtime/vanilla_rollout_probe_20261202/flash_attention_add_cudart13/logs/console.log",
+        "result": "The same BF16 causal forward returned the expected 0.5 in every forward case, including with vLLM invariance enabled. All four subsequent PyTorch operations passed."
+      },
+      "first_corrected_full_actor_replay": {
+        "console": ".runtime/vanilla_rollout_probe_20261202/actor_fsdp2_cudart13_full_batch/logs/console.log",
+        "sequences": 128,
+        "result": "Forward and backward completed on all four FSDP2 ranks without the CUDA handle error. The standalone script initialized NCCL only and therefore failed in gradient clipping when CPU-offloaded DTensors needed a CPU collective. The actual veRL worker uses CPU Gloo and GPU NCCL together.",
+        "formal_optimizer_updates": 0
+      },
+      "corrected_full_actor_replay": {
+        "console": ".runtime/vanilla_rollout_probe_20261202/actor_fsdp2_cudart13_full_batch_gloo/logs/console.log",
+        "driver_exit_code": 0,
+        "sequences": 128,
+        "gpu_ids": [0, 1, 2, 4],
+        "backend": "cpu:gloo,cuda:nccl",
+        "activation_offload": true,
+        "cuda_launch_blocking": false,
+        "simulated_sleep_mib_per_3090": 1536,
+        "gradient_norm_on_all_ranks": 0.4491264224052429,
+        "peak_allocated_mib_by_rank": [12947, 14496, 14506, 14496],
+        "peak_reserved_mib_by_rank": [37234, 22144, 22306, 23078],
+        "wall_seconds_max": 248.28054522001185,
+        "result": "All four ranks completed forward, backward, gradient clipping and one disposable optimizer update. The CUDA allocator retried large buffers but the probe completed.",
+        "formal_optimizer_updates": 0
+      },
+      "deployed_correction": {
+        "installation_receipt": ".runtime/wheelhouse/flash-attn-2.8.3.post2-cu130-cudart13-torch2.13/installed_runtime.json",
+        "extension_sha256": "762e4c3bc3666ed33bf44d273e97e00718abd4f49ef997ee98b7f6cf9cf0cbe1",
+        "formal_run": "outputs/step_4_train/ablation/T_Qwen3.5-35B-A3B_S_Qwen3-4B/OpenThoughts3-1.2M/shared/opd_n1024_vanilla_a100_shared_3x3090_seed42_rep8_v9_cudart13",
+        "admission": "launch_78ae87ab8541",
+        "launch_time": "2026-12-02T08:23:42.765134+08:00",
+        "launch_link_check_seconds": 0.11089921114034951
+      }
+    },
+    "ray_host_memory_failure_after_cudart_correction": {
+      "formal_failure": "outputs/step_4_train/ablation/T_Qwen3.5-35B-A3B_S_Qwen3-4B/OpenThoughts3-1.2M/shared/opd_n1024_vanilla_a100_shared_3x3090_seed42_rep8_v9_cudart13/shared_gpu_admission/launch_78ae87ab8541/failure.json",
+      "raylet": "r/session_2026-12-02_08-23-55_637305_1722160/logs/raylet.out",
+      "first_failed_phase": "student_update",
+      "failed_step": 1,
+      "failed_after_seconds": 111.73910759110004,
+      "valid_tokens": 730000,
+      "committed_updates": 0,
+      "step0_evaluation_responses": 530,
+      "step0_math500_accuracy": 0.826,
+      "step0_aime2025_accuracy": 0.13333333333333333,
+      "ray_memory_threshold_fraction": 0.95,
+      "ray_memory_used_gib": 249.56,
+      "ray_memory_total_gib": 251.52,
+      "killed_actor_pid": 1735820,
+      "killed_actor_memory_gib": 28.24,
+      "frozen_teacher_pid": 1726368,
+      "frozen_teacher_memory_gib": 71.11,
+      "actor_memory_gib_reported": [24.37, 26.76, 28.02, 28.24],
+      "diagnosis": "The CUDA handle error did not recur. Ray's host memory guard killed several workers during actor backward, including one of the four actor ranks. The kill threshold remains enabled.",
+      "without_actor_activation_offload_probe": {
+        "console": ".runtime/vanilla_rollout_probe_20261202/actor_fsdp2_v9_no_activation_offload/logs/console.log",
+        "driver_exit_code": 0,
+        "sequences": 128,
+        "gpu_ids": [0, 1, 2, 4],
+        "activation_offload": false,
+        "gradient_checkpointing": true,
+        "fsdp2_cpu_offload": true,
+        "simulated_sleep_mib_per_3090": 1536,
+        "gradient_norm_on_all_ranks": 0.4288870692253113,
+        "peak_allocated_mib_by_rank": [15769, 17314, 17332, 17319],
+        "peak_reserved_mib_by_rank": [41186, 20568, 22474, 22454],
+        "wall_seconds_max": 222.01959996204823,
+        "formal_optimizer_updates": 0
+      },
+      "formal_retry": "outputs/step_4_train/ablation/T_Qwen3.5-35B-A3B_S_Qwen3-4B/OpenThoughts3-1.2M/shared/opd_n1024_vanilla_a100_shared_3x3090_seed42_rep8_v10_no_act_offload",
+      "retry_admission": "launch_1d0184396260",
+      "retry_outcome": {
+        "formal_failure": "outputs/step_4_train/ablation/T_Qwen3.5-35B-A3B_S_Qwen3-4B/OpenThoughts3-1.2M/shared/opd_n1024_vanilla_a100_shared_3x3090_seed42_rep8_v10_no_act_offload/shared_gpu_admission/launch_1d0184396260/failure.json",
+        "raylet": "r/session_2026-12-02_09-44-59_840658_1833250/logs/raylet.out",
+        "lowest_sampled_host_available_bytes": 8488574976,
+        "first_failed_phase": "student_rollout_weight_sync",
+        "committed_updates": 1,
+        "step1_grad_norm": 0.6506720781326294,
+        "step1_valid_tokens": 741566,
+        "step1_update_seconds": 241.9130945848301,
+        "result": "All eight rollout agents, the load balancer and two serving actors were killed by Ray's host memory guard. The student optimizer still committed step 1. Subsequent rollout weight sync failed because serving actors had been killed."
+      },
+      "dedicated_gpu_retry": {
+        "formal_run": "outputs/step_4_train/ablation/T_Qwen3.5-35B-A3B_S_Qwen3-4B/OpenThoughts3-1.2M/shared/opd_n1024_vanilla_a100_4x3090_seed42_rep8_v11_resident",
+        "teacher_gpu": 0,
+        "teacher_keep_resident": true,
+        "actor_gpu_ids": [1, 2, 3, 4],
+        "rollout_serving_gpu_ids": [1, 2, 4],
+        "lr_and_objective_changed": false,
+        "full_actor_replay": {
+          "console": ".runtime/vanilla_rollout_probe_20261202/actor_fsdp2_v11_four_3090/logs/console.log",
+          "driver_exit_code": 0,
+          "sequences": 128,
+          "gpu_ids": [1, 2, 3, 4],
+          "activation_offload": false,
+          "gpu3_gradient_norm": 0.4289240837097168,
+          "gpu3_peak_allocated_mib": 17332,
+          "gpu3_peak_reserved_mib": 22474,
+          "simulated_sleep_mib_per_gpu": 1536,
+          "formal_optimizer_updates": 0
+        }
+      }
+    }
+  }
+}

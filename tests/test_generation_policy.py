@@ -33,8 +33,10 @@ def test_both_sv_source_generation_jobs_include_penalty(role,source):
     codec=NS(tokenizer=tokenizer,support_size=10,valid_ids=list(range(10)))
     questions=[{'id':'q','question':'Question','answer':'0'}]
     job=generation_job(cfg,codec,role,questions,source=source)
-    assert job['presence_penalty']==2.
-    assert job['temperature']==job['top_p']==1.
+    assert (job['presence_penalty'],job['temperature'],job['top_p'],job['top_k']) == (
+        (0.,.7,.8,20) if source else (2.,1.,1.,-1)
+    )
+    assert job['repetition_detection']=={'min_pattern_size':1,'max_pattern_size':64,'min_count':8}
     assert job['logprobs']==(16 if source else None)
     assert generation_job({**cfg,'presence_penalty':0.},codec,role,questions,source=source)['presence_penalty']==0.
 
@@ -44,16 +46,17 @@ def test_training_plan_records_raw_scores_and_penalized_sampling_separately():
     plan=build_verl_plan(cfg)
     assert plan['schema']=='steer_verl_training_shared_two_gpu_v8'
     policy=validate_training_sampling_policy(plan)
-    assert plan['settings']['presence_penalty']==policy['presence_penalty']==2.
+    assert plan['settings']['presence_penalty']==policy['presence_penalty']==0.
+    assert (policy['temperature'],policy['top_p'],policy['top_k'])==(.7,.8,20)
     assert policy['probability_basis']==RAW_PROBABILITY_BASIS
     assert policy['raw_logprobs_are_behavior_logprobs'] is False
     assert policy['importance_correction']=='none'
     overrides=verl_overrides(plan)
     assert overrides['actor_rollout_ref.rollout.engine_kwargs.vllm.logprobs_mode']=='raw_logprobs'
     assert overrides['algorithm.rollout_correction']['rollout_is'] is None
-    control=build_verl_plan(cfg,VerlSettings(presence_penalty=0.))
+    control=build_verl_plan(cfg,VerlSettings(presence_penalty=2.))
     assert control['binding']!=plan['binding']
-    assert control['sampling_policy']['raw_logprobs_are_behavior_logprobs'] is True
+    assert control['sampling_policy']['raw_logprobs_are_behavior_logprobs'] is False
     assert control['training_loss']==plan['training_loss']
 
 
@@ -61,7 +64,7 @@ def test_training_plan_records_raw_scores_and_penalized_sampling_separately():
 def test_legacy_or_mismatched_sampling_policy_requires_a_new_plan(change):
     plan=build_verl_plan(read_json(ROOT/'configs/ablation.json'))
     if change=='legacy':plan.pop('sampling_policy')
-    else:plan['settings']['presence_penalty']=0.
+    else:plan['settings']['presence_penalty']=2.
     with pytest.raises(ValueError,match='new training plan'):
         verl_overrides(plan)
 
@@ -88,8 +91,9 @@ def test_evaluation_binds_effective_penalty_before_loading_a_gpu(monkeypatch,tmp
     job={'model':'model','output':'step_5_eval/test','dataset_dir':'data','seed':42,
          'generation':{'n':16,'temperature':1.,'top_p':1.,'max_tokens':8}}
     unchanged=deepcopy(job)
-    for generation in (job['generation'],{**job['generation'],'presence_penalty':0.}):
+    for generation in (job['generation'],{**job['generation'],'presence_penalty':2.}):
         with pytest.raises(BeforeGPU):module.run_evaluation({**job,'generation':generation})
     assert job==unchanged
-    assert [identity['job']['generation']['presence_penalty'] for identity in identities]==[2.,0.]
+    assert [identity['job']['generation']['presence_penalty'] for identity in identities]==[0.,2.]
+    assert all(identity['job']['generation']['top_k']==20 for identity in identities)
     assert bindings[0]!=bindings[1]
