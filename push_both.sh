@@ -42,12 +42,13 @@ if [[ -z "${GIT_SSH_COMMAND:-}" && -z "${GIT_SSH:-}" ]]; then
         export GIT_SSH_COMMAND="$publisher_ssh_command"
     elif [[ -r "$publication_key" ]]; then
         printf -v quoted_key '%q' "$publication_key"
-        export GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10 -o IdentitiesOnly=yes -i $quoted_key"
+        # Use GitHub's SSH-over-443 endpoint without inheriting a host proxy.
+        export GIT_SSH_COMMAND="ssh -F /dev/null -o HostName=ssh.github.com -p 443 -o BatchMode=yes -o ConnectTimeout=10 -o IdentitiesOnly=yes -i $quoted_key"
         if [[ "$research_remote" == https://* ]]; then
             research_git_options=(-c "url.git@github.com:YiJia-Zhu/steer_opd.git.insteadOf=$research_remote")
         fi
         runner_push_url="$runner_ssh_url"
-        printf '%s\n' '使用本项目的 SSH 密钥连接 GitHub'
+        printf '%s\n' '使用本项目的 SSH 密钥直连 ssh.github.com:443'
     else
         export GIT_SSH_COMMAND='ssh -o BatchMode=yes -o ConnectTimeout=10'
     fi
@@ -71,13 +72,16 @@ mkdir -p -- "$project_root/.runtime"
 publication_work=$(mktemp -d "$project_root/.runtime/runner-update.XXXXXXXX")
 trap 'rm -rf -- "$publication_work"' EXIT
 runner_archive="$publication_work/runner.tar"
-mapfile -t asset_placeholders < <(git ls-tree -r --name-only "$research_commit" -- \
-    assets/datasets/.gitkeep assets/models/.gitkeep)
+opd_data=data/opd/n1024_all_train_seed42_v1
+mapfile -t publication_extras < <(git ls-tree -r --name-only "$research_commit" -- \
+    assets/datasets/.gitkeep assets/models/.gitkeep \
+    "$opd_data/questions_source.json" "$opd_data/train_ids.json" \
+    "$opd_data/README.txt" "$opd_data/LICENSE")
 printf '%s\n' '生成公开版文件快照'
 git archive --format=tar --output="$runner_archive" "$research_commit" -- \
     .gitignore src scripts runtime configs assets/metadata/Qwen3.5-35B-A3B \
     ref/easysteer_runtime/manifest.json ref/implementation_sources/rethinking_comparison.json \
-    "${asset_placeholders[@]}"
+    "${publication_extras[@]}"
 
 runner_checkout="$publication_work/runner"
 remote_git '获取公开版 main' clone --progress --depth=1 --no-tags --filter=blob:none \
