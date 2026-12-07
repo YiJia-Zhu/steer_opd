@@ -1,5 +1,7 @@
 """Recompute a global teacher-space S-T direction from each training batch."""
 from collections import defaultdict
+import hashlib
+import json
 import math
 
 import torch
@@ -8,9 +10,60 @@ from steer_opd.easysteer_extraction import capture_budgets
 from steer_opd.extraction import encode_answer
 from steer_opd.generation_policy import REPETITION_DETECTION, presence_penalty, vllm_repetition_detection
 from steer_opd.math_data import prompt_text
+from steer_opd.resumable_core import ROOT
 
 
 PROTOCOL = 'teacher_space_student_minus_teacher_reference_per_step_v1'
+PROBE_PROTOCOL = 'teacher_space_clean_probe64_fused_ema_v3'
+DEFAULT_REFERENCE_ROLLOUTS = 'outputs/step_1_rollout/teacher/teacher_rollouts.json'
+
+
+def reference_rollout_path(experiment, max_tokens):
+    path = experiment.get('teacher_reference_rollouts')
+    online = 'teacher_reference_sampling' in experiment or max_tokens is not None
+    if 'teacher_reference_rollouts' in experiment:
+        if not isinstance(path, str) or not path.strip():
+            raise ValueError('teacher_reference_rollouts must be a nonempty path')
+        if online:
+            raise ValueError('Choose teacher_reference_rollouts or online reference sampling, not both')
+    return None if online else path or DEFAULT_REFERENCE_ROLLOUTS
+
+
+def load_reference_rollouts(path, *, expected_sha256=None):
+    payload = (ROOT / path).read_bytes()
+    sha256 = hashlib.sha256(payload).hexdigest()
+    if expected_sha256 is not None and sha256 != expected_sha256:
+        raise ValueError(f'Frozen teacher reference rollouts changed: {path}')
+    records = json.loads(payload)
+    if not isinstance(records, list) or not records:
+        raise ValueError(f'Expected a nonempty teacher rollout list: {path}')
+
+    rows = {}
+    model_ids = set()
+    for record in records:
+        if not isinstance(record, dict):
+            raise ValueError(f'Invalid teacher rollout record: {path}')
+        qid, question, answer, model_id = (record.get(key) for key in ('id', 'question', 'text', 'model_content_id'))
+        if (not all(isinstance(value, str) for value in (qid, question, answer, model_id))
+                or not qid or not question or not model_id or record.get('steering') is not False):
+            raise ValueError(f'Invalid unsteered teacher rollout identity: {qid}')
+        if qid in rows:
+            raise ValueError(f'Duplicate teacher rollout question ID: {qid}')
+        rows[qid] = (question, answer)
+        model_ids.add(model_id)
+    if len(model_ids) != 1:
+        raise ValueError(f'Teacher rollouts must come from a single checkpoint: {path}')
+    return rows, sha256, model_ids.pop()
+
+
+def reference_text(rollouts, qid, question):
+    try:
+        cached_question, answer = rollouts[qid]
+    except KeyError as exc:
+        raise ValueError(f'Missing teacher rollout for question {qid}') from exc
+    if cached_question != question:
+        raise ValueError(f'Teacher rollout question text differs for {qid}')
+    return answer
 
 
 def reference_sampling(experiment, max_tokens):
@@ -114,8 +167,8 @@ def capture_answer_means(engine, tokenizer, student_tokenizer, groups, reference
 
 
 def direction_from_batch(paired_means, *, layer, operator, alpha):
-    differences = [torch.stack(means[:-1]).mean(0) - means[-1]
-                   for means in paired_means if means is not None]
+    valid = [means for means in paired_means if means is not None]
+    differences = [torch.stack(means[:-1]).mean(0) - means[-1] for means in valid]
     summary = {'usable_questions': len(differences), 'raw_direction_norm': 0., 'injected': False}
     if not differences:
         return {}, summary
@@ -126,4 +179,346 @@ def direction_from_batch(paired_means, *, layer, operator, alpha):
     summary.update(raw_direction_norm=norm, injected=bool(norm >= 1e-8 and alpha))
     if not summary['injected']:
         return {}, summary
+    if operator == 'deficit_slerp':
+        mu_t = torch.stack([means[-1] for means in valid]).mean(0)
+        return {layer: (mu_t, mu_t + 2.0 * direction)}, summary
     return {layer: direction / norm if operator == 'slerp' else direction * alpha}, summary
+
+
+def load_probe_set(path, *, expected_sha256=None):
+    payload = (ROOT / path).read_bytes()
+    sha256 = hashlib.sha256(payload).hexdigest()
+    if expected_sha256 is not None and sha256 != expected_sha256:
+        raise ValueError(f'Frozen SV probe set changed: {path}')
+    data = json.loads(payload)
+    items = data['items'] if isinstance(data, dict) and 'items' in data else data
+    if not isinstance(items, list) or not items:
+        raise ValueError(f'Expected a nonempty SV probe item list: {path}')
+    seen = set()
+    cleaned = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError(f'Invalid SV probe record: {path}')
+        qid, question, gold = (item.get(k) for k in ('id', 'question', 'gold'))
+        if not all(isinstance(v, str) and v.strip() for v in (qid, question, gold)):
+            raise ValueError(f'SV probe record missing id, question, or gold: {qid}')
+        if qid in seen:
+            raise ValueError(f'Duplicate SV probe question ID: {qid}')
+        seen.add(qid)
+        cleaned.append({'id': qid, 'question': question, 'gold': gold})
+    return cleaned, sha256
+
+
+def load_probe_teacher_pools(path, *, layer, expected_sha256=None):
+    raw_path = ROOT / path
+    sha256 = hashlib.sha256(raw_path.read_bytes()).hexdigest()
+    if expected_sha256 is not None and sha256 != expected_sha256:
+        raise ValueError(f'Frozen SV probe teacher pools changed: {path}')
+    obj = torch.load(raw_path, map_location='cpu', weights_only=True)
+    if isinstance(obj, dict) and 'teacher' in obj and isinstance(obj['teacher'], dict):
+        obj = obj['teacher']
+    if not isinstance(obj, dict) or not obj:
+        raise ValueError(f'Expected a nonempty probe teacher pool dict: {path}')
+    pools = {}
+    for qid, entry in obj.items():
+        if entry is None:
+            continue
+        if isinstance(entry, torch.Tensor):
+            vec = entry
+        elif isinstance(entry, dict):
+            key = layer if layer in entry else str(layer)
+            if key not in entry:
+                raise ValueError(f'Probe teacher pools missing layer {layer} for {qid}')
+            vec = entry[key]
+        else:
+            raise ValueError(f'Unsupported probe teacher pool entry for {qid}')
+        vec = vec.detach().cpu().float()
+        if vec.ndim != 1 or not torch.isfinite(vec).all():
+            raise ValueError(f'Invalid probe teacher vector for {qid}')
+        pools[str(qid)] = vec
+    if not pools:
+        raise ValueError(f'No usable teacher pools found at layer {layer}: {path}')
+    return pools, sha256
+
+
+def build_probe_batch(train_batch, probe_items, *, step, base_seed, presence_penalty_val,
+                      max_new_tokens=None, split_group=False):
+    """Build a DataProto for the 64 clean probe questions matching train_batch's exact schema."""
+    import numpy as np
+    from steer_opd.generation_policy import PRESENCE_FIELD
+    from steer_opd.training.rollout_seeds import MAX_NEW_TOKENS_FIELD, ROLLOUT_GROUP_FIELD, SEED_FIELD
+
+    n = len(probe_items)
+    non_tensors = {}
+    template_keys = list(train_batch.non_tensor_batch.keys())
+    for key in template_keys:
+        sample = train_batch.non_tensor_batch[key]
+        if key == 'raw_prompt':
+            if sample.ndim == 2 and sample.shape[1] == 1:
+                arr = np.empty((n, 1), dtype=object)
+                for i, item in enumerate(probe_items):
+                    arr[i, 0] = {'role': 'user', 'content': item['question']}
+            else:
+                arr = np.empty(n, dtype=object)
+                for i, item in enumerate(probe_items):
+                    arr[i] = [{'role': 'user', 'content': item['question']}]
+            non_tensors[key] = arr
+        elif key == 'data_source':
+            non_tensors[key] = np.array(['steer_opd'] * n, dtype=object)
+        elif key == 'ability':
+            non_tensors[key] = np.array(['math'] * n, dtype=object)
+        elif key == 'reward_model':
+            arr = np.empty(n, dtype=object)
+            for i in range(n):
+                arr[i] = {'style': 'rule', 'ground_truth': ''}
+            non_tensors[key] = arr
+        elif key == 'extra_info':
+            arr = np.empty(n, dtype=object)
+            for i, item in enumerate(probe_items):
+                arr[i] = {'question_id': item['id'], 'question': item['question'], 'split': 'sv_probe'}
+            non_tensors[key] = arr
+        elif key == 'uid':
+            non_tensors[key] = np.array([f'sv_probe_s{step}_{i:03d}' for i in range(n)], dtype=object)
+        elif key == SEED_FIELD:
+            non_tensors[key] = np.full(n, int(base_seed), dtype=np.int64)
+        elif key == PRESENCE_FIELD:
+            non_tensors[key] = np.full(n, float(presence_penalty_val), dtype=np.float64)
+        elif key == MAX_NEW_TOKENS_FIELD:
+            non_tensors[key] = np.full(n, int(max_new_tokens), dtype=np.int64)
+        elif key == ROLLOUT_GROUP_FIELD:
+            non_tensors[key] = np.zeros(n, dtype=np.int64) if split_group else np.zeros(n, dtype=sample.dtype)
+        else:
+            if sample.dtype == object:
+                arr = np.empty(n, dtype=object)
+                for i in range(n):
+                    arr[i] = sample[0]
+                non_tensors[key] = arr
+            else:
+                non_tensors[key] = np.repeat(sample[:1], n, axis=0)
+    probe_batch = type(train_batch).from_dict(non_tensors=non_tensors, meta_info=dict(train_batch.meta_info))
+    return probe_batch
+
+
+def grade_probe_rollouts(probe_items, probe_result, student_tokenizer, student_eos_ids):
+    """Filter the 64 fused student probe rollouts on CPU to keep only clean normal_eos & correct answers."""
+    from steer_opd.training.p0_protocol import graded_correct, rollout_health
+    from steer_opd.training.rollout_logprobs import STOPPED_LENGTH_FIELD
+
+    response = probe_result.batch['responses']
+    width = response.shape[1]
+    attention = probe_result.batch['attention_mask']
+    generated = probe_result.batch['response_mask']
+    stopped_lengths = probe_result.non_tensor_batch.get(STOPPED_LENGTH_FIELD)
+    if len(response) != len(probe_items):
+        raise ValueError(f'Probe rollout count {len(response)} != expected {len(probe_items)}')
+
+    passing, fallback_eos = [], []
+    n_eos = n_correct = n_rep = 0
+    all_lens = []
+    for i, item in enumerate(probe_items):
+        length = int(attention[i, -width:].sum())
+        tokens = response[i, :length].tolist()
+        all_lens.append(length)
+        stop_id = (tokens[-1] if (length and stopped_lengths is not None
+                                  and stopped_lengths[i] == length and generated[i, length - 1])
+                   else None)
+        health = rollout_health(tokens, student_eos_ids, sampled_stop_id=stop_id)
+        text = student_tokenizer.decode(tokens, skip_special_tokens=True, clean_up_tokenization_spaces=False)
+        correct = graded_correct(text, item['gold'])
+        n_eos += int(health['normal_eos'])
+        n_correct += int(correct)
+        n_rep += int(health['repeated_without_eos'])
+        rec = {'question_id': item['id'], 'question': item['question'], 'text': text, 'token_count': length}
+        if health['normal_eos'] and correct:
+            passing.append(rec)
+        elif health['normal_eos']:
+            fallback_eos.append(rec)
+
+    stats = {
+        'total': len(probe_items),
+        'normal_eos': n_eos,
+        'correct': n_correct,
+        'passing': len(passing),
+        'repeated_without_eos': n_rep,
+        'mean_tokens_all': float(sum(all_lens) / len(all_lens)) if all_lens else 0.0,
+        'mean_tokens_passing': float(sum(r['token_count'] for r in passing) / len(passing)) if passing else 0.0,
+    }
+    return {'passing': passing, 'fallback_eos': fallback_eos, 'stats': stats}
+
+
+def capture_probe_student_means(engine, teacher_tokenizer, records, *, layer, hidden_size, max_context_len,
+                                prefix_tokens=None):
+    """Capture teacher-space answer-body (or length-matched prefix) means for clean passing student probes."""
+    from easysteer.capture import capture
+    from vllm.capture import SelectSpec
+
+    work = []
+    for rec in records:
+        prompt = prompt_text(teacher_tokenizer, rec['question'], enable_thinking=False)
+        item = encode_answer(teacher_tokenizer, prompt, rec['text'], max_context_len)
+        if item['response_ids']:
+            resp_start = len(item['prompt_ids'])
+            resp_end = min(len(item['input_ids']), resp_start + int(prefix_tokens)) if prefix_tokens else len(item['input_ids'])
+            tokens = item['input_ids'][:resp_end]
+            positions = list(range(resp_start, resp_end))
+            work.append((rec['question_id'], tokens, positions))
+    if not work:
+        return {}
+
+    scheduler = engine.llm_engine.vllm_config.scheduler_config
+    budgets = capture_budgets(sum(len(positions) for _, _, positions in work),
+                              hidden_size, 1, scheduler.max_num_batched_tokens)
+    result = capture(engine, [{'prompt_token_ids': tokens} for _, tokens, _ in work],
+                     max_tokens=1, layers=[layer], dtype='bfloat16', steering=False, seed=42,
+                     repetition_detection=vllm_repetition_detection(),
+                     per_prompt_selects=[SelectSpec(prompt_positions=positions) for _, _, positions in work],
+                     **budgets)
+    if list(result.layer_ids) != [layer] or len(result.outputs) != len(work):
+        raise ValueError('Dynamic SV probe capture returned the wrong layer or request count')
+    means = {}
+    for i, (qid, tokens, positions) in enumerate(work):
+        if (list(result.outputs[i].prompt_token_ids) != tokens or result.sample_positions(i) != positions
+                or result.sample_token_ids(i) != [tokens[p] for p in positions]):
+            raise ValueError('Dynamic SV probe capture returned a different prefix or token position')
+        states = result.sample(i)[layer]
+        if states.shape != (len(positions), hidden_size) or not torch.isfinite(states).all():
+            raise ValueError('Dynamic SV probe capture returned invalid teacher activations')
+        means[qid] = states.detach().cpu().float().mean(0)
+    return means
+
+
+def direction_from_probe(student_means, teacher_pools, *, layer, operator, alpha,
+                         prev_direction=None, ema_beta=0.85):
+    """Compute paired (S+ - T+) direction from clean probe rollouts with EMA smoothing."""
+    paired_qids = [qid for qid in student_means if qid in teacher_pools]
+    summary = {
+        'usable_questions': len(paired_qids),
+        'raw_direction_norm': 0.0,
+        'ema_direction_norm': 0.0,
+        'cos_raw_vs_prev': None,
+        'ema_beta': float(ema_beta),
+        'injected': False,
+    }
+    if paired_qids:
+        diffs = [student_means[qid].float() - teacher_pools[qid].float() for qid in paired_qids]
+        raw_dir = torch.stack(diffs).mean(0)
+        raw_norm = float(raw_dir.norm().item())
+        if not math.isfinite(raw_norm):
+            raise ValueError('Nonfinite probe dynamic SV direction')
+        summary['raw_direction_norm'] = raw_norm
+        if prev_direction is not None and ema_beta > 0.0:
+            prev_f = prev_direction.float()
+            prev_norm = float(prev_f.norm().item())
+            if raw_norm >= 1e-8 and prev_norm >= 1e-8:
+                summary['cos_raw_vs_prev'] = float(
+                    torch.nn.functional.cosine_similarity(raw_dir.unsqueeze(0), prev_f.unsqueeze(0)).item()
+                )
+            direction = float(ema_beta) * prev_f + (1.0 - float(ema_beta)) * raw_dir
+        else:
+            direction = raw_dir
+    elif prev_direction is not None:
+        direction = prev_direction.float()
+    else:
+        return {}, None, summary
+
+    norm = float(direction.norm().item())
+    if not math.isfinite(norm):
+        raise ValueError('Nonfinite EMA dynamic SV direction')
+    summary['ema_direction_norm'] = norm
+    summary['injected'] = bool(norm >= 1e-8 and alpha)
+    if not summary['injected']:
+        return {}, direction, summary
+    if operator == 'deficit_slerp':
+        t_vecs = [teacher_pools[qid].float() for qid in (paired_qids or list(teacher_pools.keys()))]
+        mu_t = torch.stack(t_vecs).mean(0)
+        return {layer: (mu_t, mu_t + 2.0 * direction)}, direction, summary
+    vec = direction / norm if operator == 'slerp' else direction * alpha
+    return {layer: vec}, direction, summary
+
+
+def load_probe_teacher_pools_multi(path, *, layers, expected_sha256=None):
+    """Load pre-cached frozen teacher probe pools for one or more layers."""
+    layers = [int(l) for l in layers]
+    if not layers or len(set(layers)) != len(layers):
+        raise ValueError(f'Expected unique nonempty probe layers, got {layers}')
+    pools_by_layer = {}
+    sha256 = None
+    for layer in layers:
+        pools_by_layer[layer], sha256 = load_probe_teacher_pools(
+            path, layer=layer, expected_sha256=expected_sha256,
+        )
+    return pools_by_layer, sha256
+
+
+def capture_probe_student_means_multi(engine, teacher_tokenizer, records, *, layers, hidden_size,
+                                      max_context_len, prefix_tokens=None):
+    """Capture teacher-space prefix means for all target layers in ONE single forward pass."""
+    from easysteer.capture import capture
+    from vllm.capture import SelectSpec
+
+    layers = [int(l) for l in layers]
+    work = []
+    for rec in records:
+        prompt = prompt_text(teacher_tokenizer, rec['question'], enable_thinking=False)
+        item = encode_answer(teacher_tokenizer, prompt, rec['text'], max_context_len)
+        if item['response_ids']:
+            resp_start = len(item['prompt_ids'])
+            resp_end = min(len(item['input_ids']), resp_start + int(prefix_tokens)) if prefix_tokens else len(item['input_ids'])
+            tokens = item['input_ids'][:resp_end]
+            positions = list(range(resp_start, resp_end))
+            work.append((rec['question_id'], tokens, positions))
+    if not work:
+        return {layer: {} for layer in layers}
+
+    scheduler = engine.llm_engine.vllm_config.scheduler_config
+    budgets = capture_budgets(sum(len(positions) for _, _, positions in work),
+                              hidden_size, len(layers), scheduler.max_num_batched_tokens)
+    result = capture(engine, [{'prompt_token_ids': tokens} for _, tokens, _ in work],
+                     max_tokens=1, layers=layers, dtype='bfloat16', steering=False, seed=42,
+                     repetition_detection=vllm_repetition_detection(),
+                     per_prompt_selects=[SelectSpec(prompt_positions=positions) for _, _, positions in work],
+                     **budgets)
+    if list(result.layer_ids) != layers or len(result.outputs) != len(work):
+        raise ValueError('Dynamic SV multi-layer probe capture returned wrong layers or request count')
+    means = {layer: {} for layer in layers}
+    for i, (qid, tokens, positions) in enumerate(work):
+        if (list(result.outputs[i].prompt_token_ids) != tokens or result.sample_positions(i) != positions
+                or result.sample_token_ids(i) != [tokens[p] for p in positions]):
+            raise ValueError('Dynamic SV multi-layer probe capture returned a different prefix or token position')
+        sample = result.sample(i)
+        for layer in layers:
+            states = sample[layer]
+            if states.shape != (len(positions), hidden_size) or not torch.isfinite(states).all():
+                raise ValueError(f'Dynamic SV probe capture returned invalid activations at layer {layer}')
+            means[layer][qid] = states.detach().cpu().float().mean(0)
+    return means
+
+
+def direction_from_probe_multi(student_means_by_layer, teacher_pools_by_layer, *, layers, operator, alpha,
+                               prev_directions=None, ema_beta=0.85):
+    """Compute paired (S+ - T+) EMA directions independently for each layer in layers."""
+    layers = [int(l) for l in layers]
+    prev_directions = prev_directions or {}
+    vectors = {}
+    new_ema = {}
+    per_layer = {}
+    for layer in layers:
+        vecs_l, ema_l, sum_l = direction_from_probe(
+            student_means_by_layer.get(layer, {}), teacher_pools_by_layer[layer],
+            layer=layer, operator=operator, alpha=alpha,
+            prev_direction=prev_directions.get(layer), ema_beta=ema_beta,
+        )
+        vectors.update(vecs_l)
+        if ema_l is not None:
+            new_ema[layer] = ema_l
+        per_layer[str(layer)] = sum_l
+    first = per_layer[str(layers[0])]
+    summary = {
+        'layers': layers,
+        'usable_questions': first['usable_questions'],
+        'ema_beta': float(ema_beta),
+        'injected': bool(vectors),
+        'per_layer': per_layer,
+    }
+    return vectors, new_ema, summary
+

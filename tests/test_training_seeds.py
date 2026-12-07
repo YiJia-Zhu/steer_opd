@@ -141,13 +141,16 @@ def test_presence_penalty_must_be_echoed_by_workers(tmp_path,echo):
 
 def test_validation_requests_also_use_penalty_two_and_keep_seed42(tmp_path):
     batch=batch_fixture();batch.meta_info.update(validate=True,global_steps=0)
+    readiness = []
     class Manager:
         def generate_sequences(self,inputs):
+            assert readiness == ['awake']
             assert inputs.non_tensor_batch[SEED_FIELD].tolist()==[42]*8
             assert inputs.non_tensor_batch[PRESENCE_FIELD].tolist()==[2.]*8
             return NS(non_tensor_batch={field:inputs.non_tensor_batch[field] for field in (SEED_FIELD,PRESENCE_FIELD)},
                 batch={'responses':torch.zeros((8,2),dtype=torch.long)})
-    SeededRolloutManager(Manager(),plan_fixture(tmp_path)).generate_sequences(batch)
+    SeededRolloutManager(Manager(),plan_fixture(tmp_path),
+                         prepare_generation=lambda: readiness.append('awake')).generate_sequences(batch)
     audit=read_json(tmp_path/'metadata/rollout_seeds/eval_step_000000.json')
     assert audit['status']=='completed' and audit['presence_penalty']==2.
 

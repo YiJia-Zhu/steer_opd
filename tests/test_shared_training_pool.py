@@ -5,10 +5,11 @@ import pytest
 import torch
 
 from steer_opd.training.sleep_engine import FrozenEngineResidency,frozen_idle_state
-from steer_opd.training.shared_pool import SharedCheckpointManager,SharedPoolHandover
+from steer_opd.training.shared_pool import DeferredRolloutCheckpointManager,SharedCheckpointManager,SharedPoolHandover
 from steer_opd.training.rethinking_defaults import defaults,inherited_overrides
 from steer_opd.training.verl_plan import (A100_2X3090_GPU_PROFILE,A100_4X3090_GPU_PROFILE,
-    SHARED_A100_3X3090_GPU_PROFILE,VerlSettings,build_verl_plan,verl_overrides)
+    PACKAGED_DATA,SHARED_A100_3X3090_GPU_PROFILE,SINGLE_GPU_MODE,SINGLE_GPU_PROFILE,
+    VerlSettings,build_verl_plan,verl_overrides)
 from steer_opd.training.verl_adapter import token_reward_direct
 from steer_opd.resumable_core import ROOT,read_json
 
@@ -112,6 +113,65 @@ def test_gpu_stage_order_includes_blocking_actor_offload_and_frozen_sleep(tmp_pa
     assert handover.event_path.exists()
 
 
+def test_single_gpu_step_offloads_before_deferred_rollout_wake():
+    calls = []
+    scorer = FakeScorer(calls)
+    manager = SimpleNamespace(update_weights=lambda step: calls.append(('sync', step)),
+                              sleep_replicas=lambda: calls.append('rollout_sleep'))
+    actor = SimpleNamespace(to=lambda device, **flags: calls.append((device, flags)))
+    checkpoints = DeferredRolloutCheckpointManager(manager, scorer, actor)
+    handover = SharedPoolHandover(actor, checkpoints, scorer)
+    offload = ('cpu', {'model': True, 'optimizer': True, 'grad': True})
+    with pytest.raises(RuntimeError, match='weight update before generation'):
+        checkpoints.ensure_rollout_ready()
+    checkpoints.update_weights(0)
+    assert checkpoints.rollout_asleep and calls == [offload]
+    checkpoints.ensure_rollout_ready()
+    with pytest.raises(RuntimeError, match='student rollout is awake'):
+        checkpoints.update_weights(1)
+    checkpoints.sleep_replicas()
+    with handover.frozen_scoring():
+        scorer.asleep = False
+        calls.append('teacher_score')
+        with pytest.raises(RuntimeError, match='teacher is awake'):
+            checkpoints.ensure_rollout_ready()
+        scorer.asleep = True
+    handover.require_student()
+    calls.append('actor_update')
+    checkpoints.update_weights(1)
+    assert checkpoints.rollout_asleep and scorer.asleep
+    assert calls == [offload, ('sync', 0), 'rollout_sleep', offload, 'teacher_score', 'actor_update', offload]
+    checkpoints.ensure_rollout_ready()
+    checkpoints.ensure_rollout_ready()
+    checkpoints.sleep_replicas()
+    assert calls[-2:] == [('sync', 1), 'rollout_sleep']
+
+
+def test_single_gpu_plan_uses_packaged_pool_and_both_models_share_the_card(monkeypatch):
+    from steer_opd.training import benchmarks
+    from steer_opd.training.scorer_service import scorer_tp
+
+    monkeypatch.setattr(benchmarks, 'benchmark_rows', lambda rows: ([], {'sources': {}}))
+    settings = VerlSettings(gpu_pool=(0,), gpu_profile=SINGLE_GPU_PROFILE)
+    plan = build_verl_plan(read_json(ROOT / 'configs/ablation.json'), settings)
+    overrides = verl_overrides(plan)
+    assert plan['resource_mode'] == SINGLE_GPU_MODE and plan['input_data_dir'] == PACKAGED_DATA
+    assert plan['settings']['gpu_pool'] == [0] and 'teacher_gpu' not in plan['settings']
+    assert scorer_tp(plan['settings'], 'teacher') == 1 and frozen_idle_state(plan, 'teacher') == 'asleep'
+    assert overrides['trainer.n_gpus_per_node'] == 1 and overrides['ray_kwargs.ray_init.num_gpus'] == 1
+    assert overrides['actor_rollout_ref.actor.strategy'] == 'fsdp2'
+    assert overrides['actor_rollout_ref.actor.fsdp_config.offload_policy'] is False
+    assert overrides['actor_rollout_ref.actor.fsdp_config.param_offload'] is True
+    assert overrides['actor_rollout_ref.actor.fsdp_config.optimizer_offload'] is True
+    assert overrides['actor_rollout_ref.rollout.free_cache_engine']
+    assert overrides['actor_rollout_ref.rollout.enforce_eager']
+    assert overrides['actor_rollout_ref.rollout.data_parallel_size'] == 1
+    assert overrides['actor_rollout_ref.rollout.tensor_model_parallel_size'] == 1
+    assert 'actor_rollout_ref.rollout.checkpoint_engine.backend' not in overrides
+    with pytest.raises(ValueError, match='one physical GPU'):
+        VerlSettings(gpu_pool=(0, 1), gpu_profile=SINGLE_GPU_PROFILE)
+
+
 def test_no_teacher_wake_while_student_rollout_is_awake():
     calls=[];scorer,checkpoints,handover=fixtures(calls)
     checkpoints.update_weights()
@@ -150,7 +210,7 @@ def test_no_silent_whitening_or_reward_accumulation_in_direct_advantage():
 def test_official_defaults_and_explicit_length_retention_adaptations():
     plan=build_verl_plan(read_json(ROOT/'configs/ablation.json'))
     cfg=verl_overrides(plan);official=defaults()
-    adapted={'data.max_response_length':16384,'actor_rollout_ref.rollout.max_model_len':17408,
+    adapted={'data.max_response_length':4096,'actor_rollout_ref.rollout.max_model_len':5120,
              'actor_rollout_ref.rollout.top_p':0.8,'actor_rollout_ref.rollout.top_k':20,
              'trainer.log_val_generations':0}
     for key,value in inherited_overrides().items():

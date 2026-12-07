@@ -86,6 +86,27 @@ def test_reference_generation_deduplicates_questions_and_preserves_order(dynamic
         dynamic.group_rollouts(rows, batch_size=2, rollout_n=4)
 
 
+def test_cached_teacher_rollouts_bind_question_and_content(dynamic_src, tmp_path):
+    dynamic = module(dynamic_src, 'dynamic_sv')
+    path = tmp_path / 'teacher_rollouts.json'
+    rows = [{'id': qid, 'question': f'Question {qid}', 'text': f'Teacher {qid}',
+             'model_content_id': 'teacher-content', 'steering': False} for qid in ('a', 'b')]
+    path.write_text(json.dumps(rows))
+    rollouts, sha256, model_id = dynamic.load_reference_rollouts(path)
+    assert model_id == 'teacher-content'
+    assert [dynamic.reference_text(rollouts, qid, f'Question {qid}') for qid in ('b', 'a')] == ['Teacher b', 'Teacher a']
+    with pytest.raises(ValueError, match='Missing teacher rollout'):
+        dynamic.reference_text(rollouts, 'c', 'Question c')
+    with pytest.raises(ValueError, match='question text differs'):
+        dynamic.reference_text(rollouts, 'b', 'Changed question')
+
+    path.write_text(json.dumps([*rows, rows[0]]))
+    with pytest.raises(ValueError, match='changed'):
+        dynamic.load_reference_rollouts(path, expected_sha256=sha256)
+    with pytest.raises(ValueError, match='Duplicate'):
+        dynamic.load_reference_rollouts(path)
+
+
 def test_directions_average_teacher_space_differences_per_question(dynamic_src):
     dynamic = module(dynamic_src, 'dynamic_sv')
     vectors = [torch.tensor([float(v), 6.]) for v in (2, 4, 6, 8, 1, 2, 4, 6, 8, 9)]
@@ -162,10 +183,12 @@ def test_request_binds_dynamic_sv_to_the_current_step(dynamic_src, tmp_path):
         wire.read_native_request(tmp_path, bad['request_id'], 'plan42', 'teacher')
 
 
-@pytest.mark.parametrize('reference_override, expected_limit', [(None, 2048), (4096, 4096)])
+@pytest.mark.parametrize('reference_override, expected_limit', [(None, 16384), (2048, 2048)])
 def test_dynamic_preview_uses_step_zero_and_online_teacher_references(
         dynamic_src, reference_override, expected_limit, tmp_path):
     config = json.loads((ROOT / 'configs/ablation.json').read_text())
+    config['training_input_data_dir'] = 'data/opd/n1024_all_train_seed42_v1'
+    config['teacher_reference_sampling'] = {'temperature': 1.0, 'top_p': 1.0, 'top_k': -1, 'presence_penalty': 2.0}
     for role in ('student', 'teacher'):
         model = tmp_path / role
         model.mkdir()
@@ -173,8 +196,7 @@ def test_dynamic_preview_uses_step_zero_and_online_teacher_references(
         config[role] = str(model)
     config_path = tmp_path / 'ablation.json'
     config_path.write_text(json.dumps(config))
-    command = [sys.executable, '-m', 'steer_opd.training.verl_entry', '--check',
-               '--config', str(config_path), '--train-output-root', str(tmp_path / 'outputs')]
+    command = [sys.executable, '-m', 'steer_opd.training.verl_entry', '--check', '--config', str(config_path)]
     if reference_override is not None:
         command += ['--reference-max-tokens', str(reference_override)]
     output = subprocess.check_output(command, cwd=ROOT, text=True,
@@ -189,8 +211,149 @@ def test_dynamic_preview_uses_step_zero_and_online_teacher_references(
                                                'presence_penalty': 2., 'seed': 42, 'max_tokens': expected_limit,
                                                'repetition_detection': {'min_pattern_size': 1, 'max_pattern_size': 64, 'min_count': 8}}
     assert f'_Tref{expected_limit}_' in plan['settings']['run_name']
-    assert (plan['settings']['max_response_length'], plan['settings']['sv_max_context_len']) == (16384, 2048)
+    assert (plan['settings']['max_response_length'], plan['settings']['sv_max_context_len']) == (16384, 24575)
+    assert plan['settings']['evaluation_max_response_length'] == 16384
     assert plan['settings']['sv_bank'] is None and plan['assets']['sv_bank_sha256'] is None
     assert (plan['settings']['train_batch_size'], plan['settings']['rollout_n']) == (32, 4)
-    assert all(p.startswith(('outputs/step_0_data/', 'assets/datasets/')) for p in plan['input_sha256'])
+    assert all(p.startswith(('data/opd/', 'assets/datasets/')) for p in plan['input_sha256'])
     assert plan['evaluation_response_format']
+
+
+def test_probe_loaders_and_ema_direction(dynamic_src, tmp_path):
+    dynamic = module(dynamic_src, 'dynamic_sv')
+    probe_file = tmp_path / 'probe.json'
+    probe_file.write_text(json.dumps({
+        'items': [
+            {'id': 'q1', 'question': '1+1?', 'gold': '2'},
+            {'id': 'q2', 'question': '2+2?', 'gold': '4'},
+        ]
+    }))
+    items, sha = dynamic.load_probe_set(probe_file)
+    assert len(items) == 2 and items[0]['id'] == 'q1'
+    with pytest.raises(ValueError, match='changed'):
+        dynamic.load_probe_set(probe_file, expected_sha256='0' * 64)
+
+    pool_file = tmp_path / 'pools.pt'
+    torch.save({'teacher': {
+        'q1': {33: torch.tensor([1.0, 0.0])},
+        'q2': {'33': torch.tensor([1.0, 2.0])},
+    }}, pool_file)
+    pools, _ = dynamic.load_probe_teacher_pools(pool_file, layer=33)
+    assert set(pools) == {'q1', 'q2'}
+
+    stu1 = {'q1': torch.tensor([3.0, 0.0]), 'q2': torch.tensor([5.0, 2.0])}
+    # diffs: [2, 0] and [4, 0] -> mean [3, 0]
+    vecs1, d1, sum1 = dynamic.direction_from_probe(stu1, pools, layer=33, operator='slerp', alpha=0.05, ema_beta=0.85)
+    assert sum1['usable_questions'] == 2 and sum1['injected'] is True and sum1['cos_raw_vs_prev'] is None
+    torch.testing.assert_close(d1, torch.tensor([3.0, 0.0]))
+    torch.testing.assert_close(vecs1[33], torch.tensor([1.0, 0.0]))
+
+    stu2 = {'q1': torch.tensor([1.0, 4.0]), 'q2': torch.tensor([1.0, 6.0])}
+    # diffs: [0, 4] and [0, 4] -> mean [0, 4]; EMA = 0.85*[3,0] + 0.15*[0,4] = [2.55, 0.60]
+    vecs2, d2, sum2 = dynamic.direction_from_probe(
+        stu2, pools, layer=33, operator='slerp', alpha=0.05, prev_direction=d1, ema_beta=0.85,
+    )
+    assert abs(sum2['cos_raw_vs_prev']) < 1e-6
+    torch.testing.assert_close(d2, torch.tensor([2.55, 0.60]))
+    torch.testing.assert_close(vecs2[33], d2 / d2.norm())
+
+
+def test_build_probe_batch_fuses_and_slices_cleanly(dynamic_src):
+    import numpy as np
+    from verl import DataProto
+    from steer_opd.generation_policy import PRESENCE_FIELD
+    from steer_opd.training.rollout_seeds import SEED_FIELD
+
+    dynamic = module(dynamic_src, 'dynamic_sv')
+    train_batch = DataProto.from_dict(
+        non_tensors={
+            'raw_prompt': np.array([[{'role': 'user', 'content': 't1'}], [{'role': 'user', 'content': 't2'}]], dtype=object),
+            'data_source': np.array(['steer_opd', 'steer_opd'], dtype=object),
+            'ability': np.array(['math', 'math'], dtype=object),
+            'reward_model': np.array([{'style': 'rule', 'ground_truth': ''}] * 2, dtype=object),
+            'extra_info': np.array([{'question_id': 't1', 'question': 't1'}, {'question_id': 't2', 'question': 't2'}], dtype=object),
+            'uid': np.array(['u1', 'u2'], dtype=object),
+            SEED_FIELD: np.array([42, 43], dtype=np.int64),
+            PRESENCE_FIELD: np.array([0.0, 0.0], dtype=np.float64),
+        },
+        meta_info={'global_steps': 1, 'validate': False},
+    )
+    probe_items = [{'id': 'p1', 'question': 'probe q1', 'gold': '1'}, {'id': 'p2', 'question': 'probe q2', 'gold': '2'}]
+    pb = dynamic.build_probe_batch(train_batch, probe_items, step=1, base_seed=42, presence_penalty_val=0.0)
+    fused = DataProto.concat([train_batch, pb])
+    assert len(fused) == 4
+    assert list(fused.non_tensor_batch['data_source']) == ['steer_opd', 'steer_opd', 'steer_opd', 'steer_opd']
+    assert fused.slice(0, 2).non_tensor_batch['uid'].tolist() == ['u1', 'u2']
+    assert fused.slice(2, 4).non_tensor_batch['extra_info'][0]['question_id'] == 'p1'
+
+
+def test_self_contrastive_loss_and_masked_scoring(dynamic_src, monkeypatch, tmp_path):
+    from steer_opd.resumable_core import digest
+    from steer_opd.training.config import MASKED_QUESTION, TrainingLossConfig
+    from steer_opd.training.losses import distillation_loss
+    from steer_opd.training.self_contrastive import score_masked_teacher
+
+    plan = {
+        'source_token_ids': [10, 11, 12],
+        'native_response_ids': {'student': [10, 11, 12], 'teacher': [20, 21]},
+        'alignment_mask': [True, True, True],
+        'units': [
+            {'byte_start': 0, 'byte_end': 2, 'ranges': {'student': [0, 2], 'teacher': [0, 1]}, 'valid': True, 'reason': None},
+            {'byte_start': 2, 'byte_end': 3, 'ranges': {'student': [2, 3], 'teacher': [1, 2]}, 'valid': True, 'reason': None},
+        ],
+    }
+    plan['alignment_id'] = digest(plan)
+    cfg = TrainingLossConfig(loss_type='self_contrastive_opd')
+    s_lp = torch.tensor([-1.0, -2.0, -0.5], requires_grad=True)
+    t_lp = torch.tensor([-0.4, -0.8])
+    c_lp = torch.tensor([-1.4, -0.3])
+    out = distillation_loss(plan, s_lp, t_lp, settings=cfg, contrastive_logps=c_lp)
+    # unit 0: -0.4 - (-1.4) = +1.0 broadcast to student [0, 1]; unit 1: -0.8 - (-0.3) = -0.5 to student [2]
+    torch.testing.assert_close(out.advantages, torch.tensor([1.0, 1.0, -0.5]))
+    with pytest.raises(ValueError, match='contrastive_logps'):
+        distillation_loss(plan, s_lp, t_lp, settings=cfg)
+
+    calls = []
+    def fake_score(engine, rows_in, specs, **kwargs):
+        calls.append((rows_in, specs))
+        return [{'sampled_logps': torch.tensor([-0.2, -0.3])} for _ in rows_in]
+
+    fake_module(monkeypatch, 'steer_opd.easysteer_static', fixed_prefix_scores=fake_score)
+    class FakeTok:
+        def apply_chat_template(self, messages, **kwargs):
+            assert MASKED_QUESTION in messages[0]['content']
+            return [99, 100]
+    rows = [{'id': 'r0', 'prompt_token_ids': [1, 2, 3], 'token_ids': [20, 21]},
+            {'id': 'r1', 'prompt_token_ids': [4, 5], 'token_ids': []}]
+    vals = score_masked_teacher(NS(), NS(tokenizer=FakeTok()), rows, [0], [rows[0]], tmp_path, 'req1')
+    assert len(calls) == 1 and calls[0][1] == [False]
+    assert calls[0][0][0]['prompt_token_ids'] == [99, 100]
+    assert calls[0][0][0]['token_ids'] == [20, 21]
+    torch.testing.assert_close(vals[0], torch.tensor([-0.2, -0.3]))
+    assert vals[1].numel() == 0
+
+
+def test_multilayer_probe_pools_and_directions(dynamic_src, tmp_path):
+    dynamic = module(dynamic_src, 'dynamic_sv')
+    pool_file = tmp_path / 'pools_multi.pt'
+    torch.save({'teacher': {
+        'q1': {31: torch.tensor([1.0, 0.0]), 35: torch.tensor([0.0, 1.0]), 39: torch.tensor([2.0, 0.0])},
+        'q2': {31: torch.tensor([1.0, 2.0]), 35: torch.tensor([2.0, 1.0]), 39: torch.tensor([2.0, 2.0])},
+    }}, pool_file)
+    pools, _ = dynamic.load_probe_teacher_pools_multi(pool_file, layers=[31, 35, 39])
+    assert set(pools) == {31, 35, 39}
+    stu = {
+        31: {'q1': torch.tensor([3.0, 0.0]), 'q2': torch.tensor([5.0, 2.0])},
+        35: {'q1': torch.tensor([0.0, 3.0]), 'q2': torch.tensor([2.0, 5.0])},
+        39: {'q1': torch.tensor([5.0, 0.0]), 'q2': torch.tensor([5.0, 2.0])},
+    }
+    vecs, ema, summary = dynamic.direction_from_probe_multi(
+        stu, pools, layers=[31, 35, 39], operator='slerp', alpha=0.03, ema_beta=0.85,
+    )
+    assert set(vecs) == {31, 35, 39} and summary['layers'] == [31, 35, 39] and summary['injected'] is True
+    torch.testing.assert_close(vecs[31], torch.tensor([1.0, 0.0]))
+    torch.testing.assert_close(vecs[35], torch.tensor([0.0, 1.0]))
+    torch.testing.assert_close(vecs[39], torch.tensor([1.0, 0.0]))
+    assert set(ema) == {31, 35, 39}
+
+

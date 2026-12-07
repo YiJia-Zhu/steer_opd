@@ -1,6 +1,8 @@
 # Ablation 实验计划
 
-当前全流程使用同一1024题训练池：保留原1000题并按seed42同源补充24题，不再划分Select／Confirm。1024题共同用于SV提取、overlap及OPD；固定global／all／Slerp0.1、教师第29层，每步32题×4条回答，最多64步，每16步及末步评测裸学生，step0也评测。入口及参数见[代码框架§8.1](代码框架逻辑.md#81-环境和手动入口)。1024题overlap已完成；旧OPD在2次更新后因UTF-8文本对齐错误退出。修复通过429项CPU回归和包检查，2026-11-19已在tmux ste中以`opd_n1024_project_outputs_utf8_v2`从初始学生重跑，继续使用GPU2／3和原SV，训练输出位于项目`outputs/step_4_train/`。原冻结配置和结果保留。下文Select／Confirm及参数搜索设置属于原冻结实验，不用于新的全流程。
+当前全流程从 OpenThoughts3-1.2M 筛选并冻结 1024 道数学题，供 SV 提取、overlap 和 OPD 共用。固定 global／all／Slerp 0.1、教师第 29 层，每步 32 题 × 4 条回答，最多 64 步，在第 0 步、每 16 步及末步评测裸学生。[入口与参数](代码框架逻辑.md#81-环境和手动入口)
+
+1024题overlap已完成；旧OPD在2次更新后因UTF-8文本对齐错误退出。修复通过429项CPU回归和包检查，2026-11-19已在tmux ste中以`opd_n1024_project_outputs_utf8_v2`从初始学生重跑，继续使用GPU2／3和原SV，训练输出位于项目`outputs/step_4_train/`。原冻结配置和结果保留。下文Select／Confirm及参数搜索设置属于原冻结实验，不用于新的全流程。
 
 OPD 默认使用 `minimal_v1` 清理过程数据，并使用 `stepwise_latest_state_v1` 每步提交完整的续训 checkpoint。最新完整保存点包含模型、优化器、scheduler、RNG 和 dataloader 状态。每 16 步及计划末步长期保留模型，旧归档的续训状态在更新的完整 checkpoint 提交后清理。当前批数据和 overlap 状态滚动更新，标量曲线长期保留。细则见[代码框架§8.5](代码框架逻辑.md#85-最小保留策略)。
 
@@ -10,11 +12,11 @@ OPD 默认使用 `minimal_v1` 清理过程数据，并使用 `stepwise_latest_st
 
 静态 SV 先在 step 1–3 准备师生回答、教师空间方向和 overlap 面板，后续 OPD 复用这个方向。动态 SV 从 step 0 的同一冻结 1024 题直接进入 step 4，沿用静态 SV 的教师空间 S−T 定义，每个训练步重算一个全局方向。
 
-1. 当前学生为当批 32 道题各生成 4 条回答，使用每题 seed 42／43／44／45。冻结教师关闭注入，为同一批 32 道题各生成 1 条参考回答，默认生成上限为 2048 token。教师采样沿用静态 step 1 的 seed 42、temperature=1、top_p=1、top_k=-1、presence_penalty=2 和原生终止 token。
-2. 同一个冻结教师关闭注入，读取两组回答。提取沿用静态协议，将题目 prompt 和去掉首尾空白的回答一起分词，默认保留前 2048 token，取保留的回答 token 在教师第 29 层的 FP32 平均激活。每题先等权平均各学生回答的池化值，再减去该题教师参考的池化值。对有效题的原始差分等权平均，得到当步全局 S−T。
+1. 当前学生为当批 32 道题各生成 4 条回答，使用每题 seed 42／43／44／45，每条最多生成 16384 个新 token。教师参考从 `teacher_reference_rollouts` 指定的 step 1 全量轨迹文件按题号读取，每题 1 条。计划核对题面和覆盖范围，绑定文件 SHA-256，实际运行时核对冻结教师权重的内容身份。
+2. 同一个冻结教师关闭注入，读取两组回答。提取将题目 prompt 和去掉首尾空白的回答一起分词，默认保留前 4096 个总 token，取保留的回答 token 在教师第 29 层的 FP32 平均激活。每题先等权平均各学生回答的池化值，再减去该题教师参考的池化值。对有效题的原始差分等权平均，得到当步全局 S−T。
 3. 将该方向以默认 Slerp 0.1 注入教师，沿同一批完整学生回答评分。OPD 的学生旧概率继续使用 rollout 返回的原始 logprob。教师评分与梯度更新沿用原训练链路。
 
-每步生成 128 条学生 rollout 和 32 条教师参考回答。提取上下文用 `--sv-max-context-len` 设置，教师生成上限用 `--reference-max-tokens` 设置。教师参考或任一学生回答没有保留回答 token 时，该题不参与方向估计。全批无有效题或平均方向退化时，本步使用无注入评分并记录状态。参考回答、方向和逐 token 激活在批次内使用，日志保留有效题数、方向范数与注入状态。运行使用独立身份，从本动态运行的 checkpoint 恢复后按批重新计算。
+`--sv-max-context-len` 控制两组回答的激活提取上限。教师评分读取重新分词后的完整学生轨迹，使用独立的评分上下文。教师参考或任一学生回答没有保留回答 token 时，该题不参与方向估计。全批无有效题或平均方向退化时，本步使用无注入评分并记录状态。日志保留有效题数、方向范数与注入状态。显式在线参考对照可在 JSON 中用 `teacher_reference_sampling` 替换 `teacher_reference_rollouts`，或在直接训练入口传入 `--reference-max-tokens`。
 
 ```bash
 bash scripts/run_dynamic_sv.sh --check
@@ -22,7 +24,7 @@ bash scripts/run_dynamic_sv.sh --check
 bash scripts/run_dynamic_sv.sh --run --gpu-ids 4,5 --run-name opd_dynamic_st_seed42_v1
 ```
 
-已完成 CPU 验证，实际双卡生成、捕获和训练吞吐待 GPU 验收。[训练入口](../scripts/run_dynamic_sv.sh)
+此前使用在线参考的单卡 H200 两步快测采用 L29、Slerp 0.03、4K 学生 rollout 和 4K SV 提取。同一批 MATH-500 前 100 题上，动态组把教师参考生成上限从 2K 提到 4K 后得分由 88 升至 91，4K Vanilla 为 90。相对 Vanilla，动态组逐题多答对 4 题、少答对 3 题。[4K 教师参考快测结果](../outputs/step_5_eval/opd_quick_ablation_math100_20261205/dynamic_alpha003_4k_ref4k/metrics.json) · [训练入口](../scripts/run_dynamic_sv.sh)
 
 ## 无 steering 的训练基线
 
@@ -30,10 +32,10 @@ bash scripts/run_dynamic_sv.sh --run --gpu-ids 4,5 --run-name opd_dynamic_st_see
 
 | 方法 | 每批训练信号 | 默认运行名 |
 |---|---|---|
-| `vanilla` | 当前学生采样，原生 Qwen3.5-35B-A3B 教师评分，使用传统 OPD loss | `opd_n1024_vanilla_seed42_v1` |
-| `compassopd` | 同一原生教师和教师同家族参考 Qwen3.5-0.8B 对学生回答评分，使用教师与参考的 span 平均 logp 差，加上相对冻结初始学生的逐 token 锚定项，默认系数 0.5 | `opd_n1024_compassopd_seed42_v1` |
+| `vanilla` | 当前学生采样，原生 Qwen3.5-35B-A3B 教师评分，使用传统 OPD loss | `opd_n1024_vanilla_seed42_v1_16k` |
+| `compassopd` | 同一原生教师和教师同家族参考 Qwen3.5-0.8B 对学生回答评分，使用教师与参考的 span 平均 logp 差，加上相对冻结初始学生的逐 token 锚定项，默认系数 0.5 | `opd_n1024_compassopd_seed42_v1_16k` |
 | `sft` | 复用 step 1 正常结束且最终答案通过判分的教师回答，从初始 Qwen3-4B 全参数训练，只在教师回答与结尾 EOS 上计算交叉熵 | `sft_n1024_correct_seed42_v1` |
-| `sft_opd` | 从 SFT step 32 开始，用当前学生采样和原生教师评分做标准 OPD | `opd_from_sft32_seed42_v1` |
+| `sft_opd` | 从 SFT step 32 开始，用当前学生采样和原生教师评分做标准 OPD | `opd_from_sft32_seed42_v1_16k` |
 
 OPD 基线的评分请求均传入 `steering=False`。CompassOPD 复用项目按论文实现的 loss 和文本对齐，在本项目共同的初始学生上比较。参考模型和锚定系数分别由 `REFERENCE_MODEL`、`ANCHOR_COEF` 设置。[目标函数](Steering_OPD_方案V1.md#94-后续训练loss默认传统opd可选steercompassopd)
 
@@ -45,7 +47,7 @@ METHODS="compassopd vanilla" GPU_IDS=0,4 bash scripts/baselines.sh --run
 METHODS=sft bash scripts/baselines.sh --check
 ```
 
-默认 GPU 池为 2、3，每个方法为指定两张卡最多等待 3600 秒。两组沿用冻结的 1024 题、AdamW lr=1e-6、每步 32 题 × 4 条、每题 seed 42／43／44／45、最多 64 步。temperature=1、top_p=1、top_k=-1、presence_penalty=2、回答上限 16384。step 0、每 16 步和末步评测裸学生，每 16 步和末步保存模型。两组的 overlap 和 P_overlap 都按学生与教师的共同 span 统计。训练沿用 TensorBoard 和 minimal_v1 保存策略。
+默认 GPU 池为 2、3，每个方法为指定两张卡最多等待 3600 秒。两组沿用冻结的 1024 题、AdamW lr=1e-6、每步 32 题 × 4 条、每题 seed 42／43／44／45、最多 64 步。学生训练采样使用 temperature=0.7、top_p=0.8、top_k=20、presence_penalty=0，每条最多生成 16384 个新 token。step 0、每 16 步和末步评测裸学生，每题最多生成 16384 个新 token。每 16 步和末步保存模型。两组的 overlap 和 P_overlap 都按学生与教师的共同 span 统计。训练沿用 TensorBoard 和 minimal_v1 保存策略。
 
 输出位于 `outputs/step_4_train/ablation/<模型组合>/<训练数据集>/shared/<运行名>/`。可用 `VANILLA_RUN_NAME`、`COMPASSOPD_RUN_NAME` 分别设置运行名。重跑同一配置时各方法只恢复自己的 checkpoint，已完成最终保存和评测的方法核验后跳过。变更实验配置使用新的运行名。
 

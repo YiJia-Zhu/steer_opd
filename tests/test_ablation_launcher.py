@@ -30,7 +30,8 @@ def test_selected_schemes_and_hyperparameters_reach_actual_candidate_jobs(launch
     assert cfg['startup_hf_parity'] is False
     assert cfg['experiment']=='ablation' and cfg['phase']=='overlap'
     assert cfg['run_dir']==cfg['step_dirs']['3']
-    assert cfg['param_name']=='n1000_slerp0.3_layer17_seed42_Tgen16384_Sgen16384_Ttemp1_Tp1_pp2_v1'
+    assert cfg['sv_max_context_len']==4096
+    assert cfg['param_name']=='n1000_slerp0.3_layer17_seed42_Tgen16384_Sgen16384_ctx4096_Ttemp1_Tp1_pp2_v1'
     assert cfg['presence_penalty']==job['presence_penalty']==2.
     assert cfg['stop_after']=='panel' and cfg['strength_policies']==['fixed']
     assert cfg['gpu_acceptance_receipt']==cfg['run_dir']+'/metadata/acceptance/passed.json'
