@@ -27,37 +27,40 @@ SUITES = (
 )
 
 
-def load_benchmark_rows():
+def load_benchmark_rows(selected_names=None):
+    selected = set(selected_names or (s[0] for s in SUITES))
     rows = []
     # 1. MATH-100 (first 100 of MATH-500/test.jsonl)
-    math_path = ROOT / 'assets/datasets/MATH-500/test.jsonl'
-    math_items = [json.loads(line) for line in math_path.read_text().splitlines() if line.strip()][:100]
-    for i, item in enumerate(math_items):
-        rows.append({
-            'benchmark': 'MATH-100',
-            'data_source': 'steer_eval_MATH-500',
-            'question_id': f'MATH-500/test.jsonl:{i}',
-            'sample_id': f'MATH-500/test.jsonl:{i}',
-            'sample_index': 0,
-            'question': item['problem'],
-            'ground_truth': str(item['answer']).strip(),
-        })
+    if 'MATH-100' in selected:
+        math_path = ROOT / 'assets/datasets/MATH-500/test.jsonl'
+        math_items = [json.loads(line) for line in math_path.read_text().splitlines() if line.strip()][:100]
+        for i, item in enumerate(math_items):
+            rows.append({
+                'benchmark': 'MATH-100',
+                'data_source': 'steer_eval_MATH-500',
+                'question_id': f'MATH-500/test.jsonl:{i}',
+                'sample_id': f'MATH-500/test.jsonl:{i}',
+                'sample_index': 0,
+                'question': item['problem'],
+                'ground_truth': str(item['answer']).strip(),
+            })
     # 2. AIME2025 avg@4 (15 I + 15 II, 4 samples each)
-    for part in ('I', 'II'):
-        aime_path = ROOT / f'assets/datasets/AIME2025/aime2025-{part}.jsonl'
-        aime_items = [json.loads(line) for line in aime_path.read_text().splitlines() if line.strip()]
-        for i, item in enumerate(aime_items):
-            qid = f'AIME2025/aime2025-{part}.jsonl:{i}'
-            for slot in range(4):
-                rows.append({
-                    'benchmark': 'AIME2025',
-                    'data_source': 'steer_eval_AIME2025',
-                    'question_id': qid,
-                    'sample_id': f'{qid}/sample-{slot:02d}',
-                    'sample_index': slot,
-                    'question': item['question'],
-                    'ground_truth': str(item['answer']).strip(),
-                })
+    if 'AIME2025' in selected:
+        for part in ('I', 'II'):
+            aime_path = ROOT / f'assets/datasets/AIME2025/aime2025-{part}.jsonl'
+            aime_items = [json.loads(line) for line in aime_path.read_text().splitlines() if line.strip()]
+            for i, item in enumerate(aime_items):
+                qid = f'AIME2025/aime2025-{part}.jsonl:{i}'
+                for slot in range(4):
+                    rows.append({
+                        'benchmark': 'AIME2025',
+                        'data_source': 'steer_eval_AIME2025',
+                        'question_id': qid,
+                        'sample_id': f'{qid}/sample-{slot:02d}',
+                        'sample_index': slot,
+                        'question': item['question'],
+                        'ground_truth': str(item['answer']).strip(),
+                    })
     return rows
 
 
@@ -67,7 +70,13 @@ def main():
     parser.add_argument('--step', type=int, required=True)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--presence-penalty', type=float, default=0.0)
+    parser.add_argument('--benchmarks', default='MATH-100,AIME2025',
+                        help='Comma-separated subset of MATH-100,AIME2025 (e.g. MATH-100 for fast screening)')
     args = parser.parse_args()
+    valid_names = [s[0] for s in SUITES]
+    selected_names = tuple(x.strip() for x in args.benchmarks.split(',') if x.strip())
+    if not selected_names or any(x not in valid_names for x in selected_names):
+        parser.error(f'--benchmarks must be a subset of {valid_names}')
 
     run = args.run_dir.resolve()
     output = args.output.resolve()
@@ -100,12 +109,14 @@ def main():
         'sampling': sampling,
         'repetition_detection': REPETITION_DETECTION,
     }
+    if selected_names != tuple(valid_names):
+        params_meta['benchmarks'] = list(selected_names)
     stage = StageCheckpoint(output, digest(params_meta))
     if stage.load():
         print(json.dumps(read_json(output / 'summary.json'), indent=2), flush=True)
         return
 
-    rows = load_benchmark_rows()
+    rows = load_benchmark_rows(selected_names)
     activate_verl()
     from transformers import AutoTokenizer
     from vllm import LLM, SamplingParams
@@ -184,6 +195,8 @@ def main():
 
     summary = {'run_dir': str(run), 'step': args.step, 'presence_penalty': args.presence_penalty, 'benchmarks': {}}
     for bname, count, samples, metric in SUITES:
+        if bname not in selected_names:
+            continue
         items = by_bench[bname]
         lens = sorted(x['token_count'] for x in items)
         n = len(items)

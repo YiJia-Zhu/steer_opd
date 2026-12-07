@@ -1,6 +1,6 @@
 --- a/src/steer_opd/training/verl_plan.py
 +++ b/src/steer_opd/training/verl_plan.py
-@@ -64,5 +64,12 @@
+@@ -64,5 +64,14 @@
      alpha: float = 0.1
      operator: str = 'slerp'
 -    sv_bank: str = DEFAULT_BANK
@@ -12,9 +12,11 @@
 +    sv_ema_beta: float = 0.85
 +    sv_prefix_tokens: int | None = None
 +    sv_teacher_layers: tuple[int, ...] | None = None
++    sv_apply_prefix_tokens: int | None = None
++    sv_apply_low_entropy_quantile: float | None = None
      teacher_memory: float = 0.75
      reference_memory: float = 0.06
-@@ -131,4 +138,19 @@
+@@ -131,4 +140,23 @@
          if not 0 <= self.teacher_layer < 40:raise ValueError('Invalid teacher block')
          validate_operator(self.operator, self.alpha)
 +        if self.sv_bank is not None:
@@ -32,9 +34,13 @@
 +        if self.sv_teacher_layers is not None:
 +            if not self.sv_teacher_layers or any(not 0 <= int(l) < 40 for l in self.sv_teacher_layers) or len(set(self.sv_teacher_layers)) != len(self.sv_teacher_layers):
 +                raise ValueError('Dynamic SV teacher layers must be unique indices in [0, 40)')
++        if self.sv_apply_prefix_tokens is not None and self.sv_apply_prefix_tokens < 1:
++            raise ValueError('Dynamic SV apply prefix token cap must be positive')
++        if self.sv_apply_low_entropy_quantile is not None and not 0.0 < float(self.sv_apply_low_entropy_quantile) < 1.0:
++            raise ValueError('Dynamic SV low-entropy gate quantile must lie strictly in (0, 1)')
          if not 0 < self.learning_rate < 1:raise ValueError('Invalid learning rate')
          if self.score_max_model_len <= 1024 + self.max_response_length:
-@@ -146,4 +168,11 @@
+@@ -146,4 +174,11 @@
  def build_verl_plan(experiment, settings=None, loss=None):
      settings, loss = settings or VerlSettings(), loss or TrainingLossConfig.from_experiment(experiment)
 +    from steer_opd.training.dynamic_sv import (
@@ -46,7 +52,7 @@
 +        raise ValueError('Dynamic SV uses traditional_opd, compass_opd, or self_contrastive_opd loss')
      dedicated = settings.teacher_gpu is not None
      shared_four = settings.gpu_profile == SHARED_A100_3X3090_GPU_PROFILE
-@@ -172,4 +201,40 @@
+@@ -172,4 +207,44 @@
                for p in inputs}
      deployment = asdict(settings)
 +    if settings.sv_probe_set is not None:
@@ -68,6 +74,10 @@
 +        }
 +        if settings.sv_teacher_layers is not None:
 +            probe_meta['layers'] = probe_layers
++        if settings.sv_apply_prefix_tokens is not None:
++            probe_meta['apply_prefix_tokens'] = int(settings.sv_apply_prefix_tokens)
++        if settings.sv_apply_low_entropy_quantile is not None:
++            probe_meta['apply_low_entropy_quantile'] = float(settings.sv_apply_low_entropy_quantile)
 +        reference = {'sv_probe': probe_meta}
 +        reference_phase = 'fused_clean_probe_generation'
 +    else:
@@ -87,13 +97,13 @@
 +            reference_phase = 'teacher_reference_lookup'
      evaluation_length = deployment.pop('evaluation_max_response_length')
      if settings.monitor_evaluation:
-@@ -210,4 +275,5 @@
+@@ -210,4 +280,5 @@
              'training_ids_sha256':digest(ids),'question_source_sha256':hashes[str(questions.relative_to(ROOT))],
              'automatic_evaluation': settings.monitor_evaluation, 'steering_role': 'teacher', 'direction': 'S-T',
 +            'sv_mode': 'dynamic', 'sv_protocol': sv_protocol, **reference,
              'granularity': 'global', 'gate': 'all', 'strength_policy': 'fixed',
              'student_rollout_steering': False, 'student_training_steering': False,
-@@ -223,5 +289,6 @@
+@@ -223,5 +294,6 @@
              'resource_mode':resource_mode,
              'gpu_admission':'single_admission_for_whole_pool',
 -            'phase_order':['student_rollout','student_rollout_logprob_reuse','frozen_scoring','student_update'],
@@ -101,7 +111,7 @@
 +                           'dynamic_sv_teacher_scoring','student_update'],
              'on_policy': {'ppo_epochs': 1, 'optimizer_steps_per_rollout_batch': 1,
                            'rollout_n': settings.rollout_n, **student_sampling(deployment),
-@@ -253,5 +320,6 @@
+@@ -253,5 +325,6 @@
                 ROOT/'src/steer_opd/easysteer_static.py', ROOT/'src/steer_opd/easysteer_worker.py',
                 ROOT/'scripts/run_on_idle_gpus.py', ROOT/'src/steer_opd/generation_policy.py',
 -               ROOT/'src/steer_opd/retention.py']
@@ -129,7 +139,7 @@
 +            or count('dynamic_sv_teacher_read') != 2
              or count('student_rollout_logprob_reuse')!=2 or count('student_logprob')!=0
              or plan.get('student_logprob_source')!=STUDENT_LOGPROB_SOURCE
-@@ -316,7 +321,19 @@
+@@ -316,7 +321,23 @@
      parser.add_argument('--run-name');parser.add_argument('--teacher-layer',type=int,default=29)
      parser.add_argument('--train-output-root',help='Training output root; default project outputs/, other stages stay in outputs/')
 -    parser.add_argument('--operator',choices=['slerp','additive'],default='slerp')
@@ -148,9 +158,13 @@
 +                        help='Optional length-matched response prefix token cap for probe SV pooling')
 +    parser.add_argument('--sv-teacher-layers', default=None,
 +                        help='Optional comma-separated teacher layers for multi-layer probe SV')
++    parser.add_argument('--sv-apply-prefix-tokens', type=int, default=None,
++                        help='Optional teacher scoring prefix gate cap (sparing deeper tokens and terminal EOS)')
++    parser.add_argument('--sv-apply-low-entropy-quantile', type=float, default=None,
++                        help='Optional per-trajectory student H16 quantile gate for low-entropy teacher steering')
      parser.add_argument('--presence-penalty',type=float,default=DEFAULT_STUDENT_PRESENCE_PENALTY,help='Student generation penalty for training rollouts and validation; OPD and Top16 use raw model probabilities')
      parser.add_argument('--anchor-coef',type=float,default=.5)
-@@ -402,9 +419,13 @@
+@@ -402,9 +423,15 @@
          train_batch_size=args.batch_size if args.batch_size is not None else (len(students) if args.acceptance_run else 32),
          total_steps=args.total_steps if args.total_steps is not None else (2 if args.acceptance_run else 64),teacher_layer=args.teacher_layer,
 -        operator=args.operator,alpha=args.alpha,
@@ -159,6 +173,8 @@
 +        sv_probe_teacher_pools=args.sv_probe_teacher_pools,sv_ema_beta=args.sv_ema_beta,
 +        sv_prefix_tokens=args.sv_prefix_tokens,
 +        sv_teacher_layers=tuple(int(x) for x in args.sv_teacher_layers.split(',')) if args.sv_teacher_layers else None,
++        sv_apply_prefix_tokens=args.sv_apply_prefix_tokens,
++        sv_apply_low_entropy_quantile=args.sv_apply_low_entropy_quantile,
          presence_penalty=args.presence_penalty,gpu_wait_seconds=args.wait_seconds,
          monitor_evaluation=not args.acceptance_run,monitor_overlap=args.overlap_metrics,evaluation_freq=args.evaluation_freq,
          save_freq=args.save_freq,checkpoint_retention=args.checkpoint_retention,
@@ -166,7 +182,7 @@
 +        run_name=args.run_name or VerlSettings.run_name)
      if settings.gpu_profile in MIXED_GPU_PROFILES and not args.plan_only:
          check_a100_3090(pool,settings.gpu_profile)
-@@ -413,7 +434,25 @@
+@@ -413,7 +437,25 @@
      experiment=read_json(ROOT/args.config)
      if args.train_output_root:experiment['train_output_root']=args.train_output_root
 +    if not args.run_name:
@@ -238,6 +254,24 @@
 +    return {'model_content_ids': model_ids, 'sv_bank_sha256': None,
              'codecs':{role:codec_key(codec) for role,codec in codecs_for_plan(plan).items()}}
  
+@@ -94,7 +94,16 @@
+         if settings.loss_type=='compass_opd':
+             native['student_anchor']={'id':row['id'],'key':row['id'],
+                 'prompt_token_ids':row['prompt_token_ids'],'token_ids':row['token_ids']}
+-        prepared.append({'source':row,'alignment':alignment,'native':native})
++        source_row = {k: v for k, v in row.items() if k != '_student_h16'}
++        low_ent_q = plan.get('settings', {}).get('sv_apply_low_entropy_quantile')
++        if low_ent_q is not None and 'teacher' in native:
++            if '_student_h16' not in row:
++                raise ValueError('Low-entropy SV gating requires _student_h16 from current student rollout')
++            from steer_opd.training.dynamic_sv import build_low_entropy_teacher_gates, pack_bool_gates
++            t_gates = build_low_entropy_teacher_gates(
++                alignment, row['_student_h16'], codecs['teacher'].eos, quantile=low_ent_q)
++            native['teacher']['apply_gates_hex'] = pack_bool_gates(t_gates)
++        prepared.append({'source':source_row,'alignment':alignment,'native':native})
+     # The array manifest binds all native inputs and full alignment contents.
+     # Avoid serializing the large per-span dictionary a second time for a hash.
+     return {'plan_binding':plan['binding'],'rows':prepared,'seed':42}
 --- a/src/steer_opd/training/scoring_request.py
 +++ b/src/steer_opd/training/scoring_request.py
 @@ -168,4 +168,6 @@
@@ -247,7 +281,7 @@
 +        names.extend(('metadata_utf8', 'source_token_ids', 'source_token_ids_offsets'))
      arrays = _arrays(path, manifest['payload'], names)
      count = len(manifest['source_ids'])
-@@ -177,4 +179,17 @@
+@@ -177,4 +179,24 @@
               'prompt_token_ids': parts[0][i].tolist(), 'token_ids': parts[1][i].tolist()}
              for i, source_id in enumerate(manifest['source_ids'])]
 +    if role == 'teacher':
@@ -260,6 +294,13 @@
 +                raise ValueError('Dynamic SV metadata belongs to another rollout')
 +            row.update(question_id=source['question_id'], question=source['question'],
 +                       source_token_ids=tokens.tolist(), dynamic_sv_step=source['dynamic_sv_step'])
++            t_meta = record.get('native', {}).get('teacher', {})
++            if 'apply_gates_hex' in t_meta:
++                n_tok = len(row['token_ids'])
++                raw_g = bytes.fromhex(t_meta['apply_gates_hex'])
++                if len(raw_g) != (n_tok + 7) // 8:
++                    raise ValueError('Packed gate byte length mismatch in scoring request')
++                row['apply_gates'] = [bool(x) for x in np.unpackbits(np.frombuffer(raw_g, dtype=np.uint8))[:n_tok].tolist()] if n_tok else []
 +            steps.add(source['dynamic_sv_step'])
 +        if len(steps) != 1 or min(steps) < 1:
 +            raise ValueError('Dynamic SV request mixes training steps')
@@ -321,7 +362,7 @@
      from steer_opd.easysteer_static import fixed_prefix_scores,build_spec
 -    from steer_opd.static_screen import candidate_vectors
 +    from steer_opd.training.dynamic_sv import (
-+        capture_answer_means, capture_probe_student_means_multi, direction_from_batch,
++        build_apply_gates, capture_answer_means, capture_probe_student_means_multi, direction_from_batch,
 +        direction_from_probe_multi, generate_references, group_rollouts,
 +        load_probe_teacher_pools_multi, load_reference_rollouts, reference_text,
 +    )
@@ -355,7 +396,7 @@
 +            reference_rows, _, _ = load_reference_rollouts(reference['path'], expected_sha256=reference['sha256'])
      with phase(logs,f'{role}_initial_sleep',idle_state=residency.idle_state):residency.sleep()
      atomic_json(folder/('ready_'+role+'.json'),{'status':'ready','state':residency.state,'pid':os.getpid(),'plan_binding':plan['binding']})
-@@ -100,8 +113,52 @@
+@@ -100,8 +113,69 @@
                      raise ValueError('Native scoring context exceeded; never truncate a student trajectory silently')
                  usable=[i for i,r in enumerate(rows) if r['token_ids']];active=[rows[i] for i in usable]
 +                vectors = {}
@@ -394,8 +435,27 @@
 +                        vectors, summary = direction_from_batch(paired, layer=s['teacher_layer'],
 +                                                                operator=s['operator'], alpha=s['alpha'])
 +                        event(logs, 'dynamic_sv_direction', request_id=pending, **summary)
-                 specs=[build_spec(r,[True]*len(r['token_ids']),vectors,operator=s['operator'],alpha=s['alpha'])
-                        if role=='teacher' else False for r in active]
+-                specs=[build_spec(r,[True]*len(r['token_ids']),vectors,operator=s['operator'],alpha=s['alpha'])
+-                       if role=='teacher' else False for r in active]
++                if role == 'teacher':
++                    apply_pref = s.get('sv_apply_prefix_tokens')
++                    low_ent_q = s.get('sv_apply_low_entropy_quantile')
++                    row_gates = []
++                    for r in active:
++                        if low_ent_q is not None and 'apply_gates' not in r:
++                            raise ValueError('Missing precomputed low-entropy gates in teacher scoring request')
++                        row_gates.append(build_apply_gates(
++                            r['token_ids'], codec.eos,
++                            apply_prefix_tokens=apply_pref, precomputed_gates=r.get('apply_gates')))
++                    total_toks = sum(len(g) for g in row_gates)
++                    steered_toks = sum(sum(g) for g in row_gates)
++                    event(logs, 'dynamic_sv_gate_stats', request_id=pending,
++                          total_tokens=total_toks, steered_tokens=steered_toks,
++                          steered_fraction=round(steered_toks / total_toks, 6) if total_toks else 0.0)
++                    specs = [build_spec(r, g, vectors, operator=s['operator'], alpha=s['alpha'])
++                             for r, g in zip(active, row_gates, strict=True)]
++                else:
++                    specs = [False for _ in active]
                  with phase(logs,f'{role}_model_scoring',trajectories=len(active)):
                      scores=fixed_prefix_scores(engine,active,specs,include_sampled=True) if active else []
 +                    if role == 'teacher' and scores:
@@ -408,7 +468,7 @@
 +                            event(logs, 'teacher_gdn_glitch_rescored', request_id=pending, count=rescored)
                  values=[torch.empty(0) for _ in rows]
                  for i,score in zip(usable,scores):values[i]=score['sampled_logps'].float().cpu()
-@@ -116,9 +173,15 @@
+@@ -116,9 +174,15 @@
                          'sha256':file_sha256(target/'top16.pt.gz'),'assets':assets,
                          'source_ids':request['source_ids']})
 +                extra_receipt={}
@@ -427,11 +487,19 @@
          time.sleep(.05)
 --- a/src/steer_opd/training/verl_trainer.py
 +++ b/src/steer_opd/training/verl_trainer.py
-@@ -85,4 +85,6 @@
+@@ -83,4 +83,14 @@
              if len(rows)!=expected:
                  raise RuntimeError(f'Training rollout batch has {len(rows)} trajectories; expected {expected}')
-+            for row in rows:
++            low_ent_q = self.steer_plan['settings'].get('sv_apply_low_entropy_quantile')
++            if low_ent_q is not None:
++                from steer_opd.training.dynamic_sv import student_h16_from_top_logprobs
++                topk_lps = batch.non_tensor_batch.get('response_topk_log_probs')
++                if topk_lps is None:
++                    raise ValueError('Low-entropy SV gating requires response_topk_log_probs from student rollout')
++            for idx_r, row in enumerate(rows):
 +                row['dynamic_sv_step'] = self.global_steps
++                if low_ent_q is not None:
++                    row['_student_h16'] = student_h16_from_top_logprobs(topk_lps[idx_r])
              with phase(self.log_folder,'teacher_scoring_phase',step=self.global_steps,trajectories=len(rows)):
                  with self.handover.frozen_scoring():scored=self.scorer.score(rows)
 @@ -120,7 +122,8 @@

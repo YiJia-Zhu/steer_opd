@@ -61,7 +61,8 @@ def validate_config(config):
         raise ValueError('Vanilla uses an unsteered teacher (alpha=0)')
     if method == 'dynamic':
         required = {'operator', 'alpha', 'teacher_layer', 'sv_max_context_len'}
-        optional = {'probe_set', 'probe_teacher_pools', 'ema_beta', 'prefix_tokens', 'teacher_layers'}
+        optional = {'probe_set', 'probe_teacher_pools', 'ema_beta', 'prefix_tokens', 'teacher_layers',
+                    'apply_prefix_tokens', 'apply_low_entropy_quantile'}
         if not required <= steering.keys() <= required | optional:
             raise ValueError('Dynamic steering requires the operator, alpha, layer and capture context')
         if ('probe_set' in steering) != ('probe_teacher_pools' in steering):
@@ -82,6 +83,14 @@ def validate_config(config):
             tl = steering['teacher_layers']
             if not isinstance(tl, list) or not tl or any(type(x) is not int or not 0 <= x < 40 for x in tl) or len(set(tl)) != len(tl):
                 raise ValueError('steering.teacher_layers must be a nonempty list of unique layer indices in [0, 40)')
+        if 'apply_prefix_tokens' in steering and steering['apply_prefix_tokens'] is not None:
+            apt = steering['apply_prefix_tokens']
+            if type(apt) is not int or apt < 1:
+                raise ValueError('steering.apply_prefix_tokens must be a positive integer')
+        if 'apply_low_entropy_quantile' in steering and steering['apply_low_entropy_quantile'] is not None:
+            alq = steering['apply_low_entropy_quantile']
+            if type(alq) not in (int, float) or not 0.0 < float(alq) < 1.0:
+                raise ValueError('steering.apply_low_entropy_quantile must lie strictly in (0, 1)')
         if 'teacher_reference_rollouts' in config:
             path = config['teacher_reference_rollouts']
             if not isinstance(path, str) or not path.strip():
@@ -150,6 +159,10 @@ def training_arguments(config, mode, *, experiment, bank=None):
             flags['sv-prefix-tokens'] = steering['prefix_tokens']
         if steering.get('teacher_layers') is not None:
             flags['sv-teacher-layers'] = ','.join(map(str, steering['teacher_layers']))
+        if steering.get('apply_prefix_tokens') is not None:
+            flags['sv-apply-prefix-tokens'] = steering['apply_prefix_tokens']
+        if steering.get('apply_low_entropy_quantile') is not None:
+            flags['sv-apply-low-entropy-quantile'] = steering['apply_low_entropy_quantile']
     argv = [mode]
     for flag, value in flags.items():
         if value is not None:

@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 
+import numpy as np
 import torch
 
 from steer_opd.easysteer_extraction import capture_budgets
@@ -521,4 +522,114 @@ def direction_from_probe_multi(student_means_by_layer, teacher_pools_by_layer, *
         'per_layer': per_layer,
     }
     return vectors, new_ema, summary
+
+
+def pack_bool_gates(gates):
+    """Compact bit-packed hex string for a 1D boolean gate sequence."""
+    arr = np.asarray(gates, dtype=np.uint8)
+    if arr.ndim != 1 or ((arr != 0) & (arr != 1)).any():
+        raise ValueError('pack_bool_gates expects a 1D boolean sequence')
+    return np.packbits(arr).tobytes().hex()
+
+
+def unpack_bool_gates(hex_str, length):
+    """Unpack bit-packed hex string back to exact-length list[bool]."""
+    if not isinstance(hex_str, str) or type(length) is not int or length < 0:
+        raise ValueError('Invalid packed boolean gate arguments')
+    expected_bytes = (length + 7) // 8
+    raw = bytes.fromhex(hex_str)
+    if len(raw) != expected_bytes:
+        raise ValueError(f'Packed gate byte length mismatch: {len(raw)} vs {expected_bytes}')
+    if length == 0:
+        return []
+    bits = np.unpackbits(np.frombuffer(raw, dtype=np.uint8))[:length]
+    return [bool(x) for x in bits.tolist()]
+
+
+def student_h16_from_top_logprobs(top_logps):
+    """Conditional Top-16 entropy (nats) per student token from raw Top-16 logprobs [N, 16]."""
+    lp = torch.as_tensor(top_logps, dtype=torch.float32)
+    if lp.ndim != 2 or lp.shape[1] != 16:
+        raise ValueError(f'Expected [N, 16] student Top-16 logprobs, got {tuple(lp.shape)}')
+    if lp.shape[0] == 0:
+        return np.empty((0,), dtype=np.float64)
+    probs = torch.softmax(lp, dim=-1)
+    h16 = -(probs * probs.clamp_min(1e-12).log()).sum(-1)
+    return h16.detach().cpu().numpy().astype(np.float64)
+
+
+def build_low_entropy_teacher_gates(alignment, student_h16, teacher_eos_ids, *, quantile):
+    """Build per-teacher-token boolean gates that steer ONLY low-entropy routine/style spans
+    (student H16 <= per-trajectory quantile) and leave top-(1-q) high-entropy reasoning forks,
+    unaligned spans, and any EOS tokens unsteered (gate=False, 100% raw teacher).
+    """
+    if type(quantile) not in (int, float) or not 0.0 < float(quantile) < 1.0:
+        raise ValueError('low_entropy_quantile must lie strictly in (0, 1)')
+    teacher_ids = alignment['native_response_ids']['teacher']
+    n_teacher = len(teacher_ids)
+    h_arr = np.asarray(student_h16, dtype=np.float64)
+    if h_arr.shape != (len(alignment['source_token_ids']),):
+        raise ValueError('student_h16 length does not match source_token_ids')
+    if n_teacher == 0:
+        return []
+
+    eos_set = set(teacher_eos_ids)
+    valid_units = []
+    for u in alignment['units']:
+        if not u.get('valid'):
+            continue
+        s_lo, s_hi = u['ranges']['student']
+        t_lo, t_hi = u['ranges']['teacher']
+        if s_hi <= s_lo or t_hi <= t_lo:
+            continue
+        if any(teacher_ids[t] in eos_set for t in range(t_lo, t_hi)):
+            continue
+        h_span = float(h_arr[s_lo:s_hi].max())
+        if not math.isfinite(h_span):
+            continue
+        valid_units.append((t_lo, t_hi, h_span))
+
+    gates = [False] * n_teacher
+    if len(valid_units) < 2:
+        return gates
+
+    span_entropies = np.array([h for _, _, h in valid_units], dtype=np.float64)
+    threshold = float(np.quantile(span_entropies, float(quantile)))
+    for t_lo, t_hi, h_span in valid_units:
+        if h_span <= threshold:
+            for t in range(t_lo, t_hi):
+                gates[t] = True
+
+    for idx, tid in enumerate(teacher_ids):
+        if tid in eos_set:
+            gates[idx] = False
+    return gates
+
+
+def build_apply_gates(token_ids, eos_ids, *, apply_prefix_tokens=None, precomputed_gates=None):
+    """Build per-prediction boolean steering gates for teacher scoring.
+
+    When both apply_prefix_tokens and precomputed_gates are None, returns [True] * len(token_ids)
+    (legacy full-sequence). When precomputed_gates (e.g. Low-H_S Gate) or apply_prefix_tokens = K
+    is provided, restricts steering accordingly and strictly forces gate=False on any EOS token.
+    """
+    n = len(token_ids)
+    if precomputed_gates is not None:
+        if len(precomputed_gates) != n or any(type(x) is not bool for x in precomputed_gates):
+            raise ValueError('precomputed_gates must be a list[bool] matching len(token_ids)')
+        gates = list(precomputed_gates)
+    else:
+        gates = [True] * n
+    if apply_prefix_tokens is not None:
+        if type(apply_prefix_tokens) is not int or apply_prefix_tokens < 1:
+            raise ValueError('apply_prefix_tokens must be a positive integer or None')
+        for i in range(min(apply_prefix_tokens, n), n):
+            gates[i] = False
+    if precomputed_gates is not None or apply_prefix_tokens is not None:
+        eos_set = set(eos_ids)
+        for i, tid in enumerate(token_ids):
+            if tid in eos_set:
+                gates[i] = False
+    return gates
+
 

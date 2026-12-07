@@ -357,3 +357,71 @@ def test_multilayer_probe_pools_and_directions(dynamic_src, tmp_path):
     assert set(ema) == {31, 35, 39}
 
 
+def test_build_apply_gates_prefix_and_eos_protection(dynamic_src):
+    dynamic = module(dynamic_src, 'dynamic_sv')
+    eos = {99}
+    # Legacy full-sequence mode
+    assert dynamic.build_apply_gates([1, 2, 99], eos, apply_prefix_tokens=None) == [True, True, True]
+    # Long response (>K): first K enabled, rest + terminal EOS disabled
+    assert dynamic.build_apply_gates([1, 2, 3, 4, 99], eos, apply_prefix_tokens=2) == [True, True, False, False, False]
+    # Short response (<=K) ending in EOS: terminal EOS MUST still be False!
+    assert dynamic.build_apply_gates([1, 2, 99], eos, apply_prefix_tokens=256) == [True, True, False]
+    # Short truncated response (<=K) WITHOUT EOS: all K non-EOS tokens enabled
+    assert dynamic.build_apply_gates([1, 2, 3], eos, apply_prefix_tokens=256) == [True, True, True]
+    with pytest.raises(ValueError, match='apply_prefix_tokens'):
+        dynamic.build_apply_gates([1, 2], eos, apply_prefix_tokens=0)
+
+
+def test_low_entropy_teacher_gates_and_request_roundtrip(dynamic_src, tmp_path):
+    dynamic = module(dynamic_src, 'dynamic_sv')
+    wire = module(dynamic_src, 'scoring_request')
+
+    # 1. Bit-pack roundtrip across 0, 1, 7, 8, 9, 65 lengths
+    for n in (0, 1, 7, 8, 9, 65):
+        orig = [(i % 3 != 0) for i in range(n)]
+        packed = dynamic.pack_bool_gates(orig)
+        assert dynamic.unpack_bool_gates(packed, n) == orig
+
+    # 2. Student Top-16 conditional entropy check
+    sharp_lp = torch.full((1, 16), -50.0)
+    sharp_lp[0, 0] = 0.0
+    uniform_lp = torch.zeros((1, 16))
+    h = dynamic.student_h16_from_top_logprobs(torch.cat([sharp_lp, uniform_lp], dim=0))
+    assert h.shape == (2,) and h[0] < 1e-6 and abs(h[1] - torch.log(torch.tensor(16.0)).item()) < 1e-5
+
+    # 3. 5 valid non-EOS spans + 1 invalid span + 1 terminal EOS span at q=0.80 (4 low -> True, 1 high -> False)
+    # Student tokens: [0..5] (6 tokens); Teacher tokens: [10, 11, 12, 13, 14, 15, 16, 99] (8 tokens, 99 is EOS)
+    alignment = {
+        'source_token_ids': [1, 2, 3, 4, 5, 6],
+        'native_response_ids': {'teacher': [10, 11, 12, 13, 14, 15, 16, 99]},
+        'units': [
+            {'valid': True, 'ranges': {'student': [0, 1], 'teacher': [0, 1]}},   # h=0.01 (low) -> True [0]
+            {'valid': True, 'ranges': {'student': [1, 2], 'teacher': [1, 3]}},   # h=0.05 (low, 1:2 span) -> True [1,2]
+            {'valid': True, 'ranges': {'student': [2, 3], 'teacher': [3, 4]}},   # h=0.10 (low) -> True [3]
+            {'valid': True, 'ranges': {'student': [3, 4], 'teacher': [4, 5]}},   # h=1.60 (TOP-20% HIGH!) -> False [4]
+            {'valid': True, 'ranges': {'student': [4, 5], 'teacher': [5, 6]}},   # h=0.02 (low) -> True [5]
+            {'valid': False, 'ranges': {'student': [5, 5], 'teacher': [6, 7]}},  # invalid -> False [6]
+            {'valid': True, 'ranges': {'student': [5, 6], 'teacher': [7, 8]}},   # EOS token 99 -> False [7]
+        ],
+    }
+    student_h = [0.01, 0.05, 0.10, 1.60, 0.02, 0.00]
+    gates = dynamic.build_low_entropy_teacher_gates(alignment, student_h, {99}, quantile=0.80)
+    assert gates == [True, True, True, True, False, True, False, False]
+    # build_apply_gates preserves precomputed_gates and enforces EOS=False
+    assert dynamic.build_apply_gates([10, 11, 12, 13, 14, 15, 16, 99], {99}, precomputed_gates=gates) == gates
+
+    # 4. Wire roundtrip through scoring_request
+    request = packet()
+    for item in request['rows']:
+        item['source']['dynamic_sv_step'] = 1
+        t_len = len(item['native']['teacher']['token_ids'])
+        expected_g = [(idx % 2 == 0) for idx in range(t_len)]
+        item['native']['teacher']['apply_gates_hex'] = dynamic.pack_bool_gates(expected_g)
+    manifest = wire.write_request(tmp_path, request)
+    _, out_rows = wire.read_native_request(tmp_path, manifest['request_id'], 'plan42', 'teacher')
+    for r in out_rows:
+        assert r['apply_gates'] == [(idx % 2 == 0) for idx in range(len(r['token_ids']))]
+
+
+
+
