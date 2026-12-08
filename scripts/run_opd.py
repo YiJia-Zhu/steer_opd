@@ -56,13 +56,18 @@ def validate_config(config):
         raise ValueError('gpu.ids must be a list of physical GPU indices')
     if type(config['gpu'].get('split_a100_rollout', False)) is not bool:
         raise ValueError('gpu.split_a100_rollout must be a JSON boolean')
+    if 'teacher_memory' in config['gpu'] and config['gpu']['teacher_memory'] is not None:
+        tm = config['gpu']['teacher_memory']
+        if type(tm) not in (int, float) or not 0.0 < float(tm) < 1.0:
+            raise ValueError('gpu.teacher_memory must lie strictly in (0, 1)')
     steering = config['steering']
     if method == 'vanilla' and steering != {'alpha': 0}:
         raise ValueError('Vanilla uses an unsteered teacher (alpha=0)')
     if method == 'dynamic':
         required = {'operator', 'alpha', 'teacher_layer', 'sv_max_context_len'}
         optional = {'probe_set', 'probe_teacher_pools', 'ema_beta', 'prefix_tokens', 'teacher_layers',
-                    'apply_prefix_tokens', 'apply_low_entropy_quantile'}
+                    'apply_prefix_tokens', 'apply_low_entropy_quantile', 'protect_math_tokens', 'orth_axes',
+                    'zeroleak_gamma', 'per_question', 'student_sv_path', 'student_layer', 'student_alpha'}
         if not required <= steering.keys() <= required | optional:
             raise ValueError('Dynamic steering requires the operator, alpha, layer and capture context')
         if ('probe_set' in steering) != ('probe_teacher_pools' in steering):
@@ -91,6 +96,37 @@ def validate_config(config):
             alq = steering['apply_low_entropy_quantile']
             if type(alq) not in (int, float) or not 0.0 < float(alq) < 1.0:
                 raise ValueError('steering.apply_low_entropy_quantile must lie strictly in (0, 1)')
+        if 'protect_math_tokens' in steering:
+            if type(steering['protect_math_tokens']) is not bool:
+                raise ValueError('steering.protect_math_tokens must be a JSON boolean')
+            if steering['protect_math_tokens'] and steering.get('apply_low_entropy_quantile') is None:
+                raise ValueError('steering.protect_math_tokens requires steering.apply_low_entropy_quantile')
+        if 'orth_axes' in steering and steering['orth_axes'] is not None:
+            if 'probe_set' not in steering:
+                raise ValueError('steering.orth_axes requires probe mode (steering.probe_set)')
+            if not isinstance(steering['orth_axes'], str) or not steering['orth_axes'].strip():
+                raise ValueError('steering.orth_axes must be a nonempty path')
+        if 'zeroleak_gamma' in steering and steering['zeroleak_gamma'] is not None:
+            zlg = steering['zeroleak_gamma']
+            if type(zlg) not in (int, float) or not float(zlg) > 0.0:
+                raise ValueError('steering.zeroleak_gamma must be a positive number')
+            if steering.get('apply_low_entropy_quantile') is None:
+                raise ValueError('steering.zeroleak_gamma requires steering.apply_low_entropy_quantile')
+        if 'per_question' in steering:
+            if type(steering['per_question']) is not bool:
+                raise ValueError('steering.per_question must be a JSON boolean')
+            if steering['per_question'] and 'probe_set' in steering:
+                raise ValueError('steering.per_question uses batch teacher references, not probe_set')
+        if any(k in steering for k in ('student_sv_path', 'student_layer', 'student_alpha')):
+            if not all(k in steering and steering[k] is not None for k in ('student_sv_path', 'student_layer', 'student_alpha')):
+                raise ValueError('Student-side SV requires student_sv_path, student_layer, and student_alpha together')
+            if not isinstance(steering['student_sv_path'], str) or not steering['student_sv_path'].strip():
+                raise ValueError('steering.student_sv_path must be a nonempty path')
+            if type(steering['student_layer']) is not int or not 0 <= steering['student_layer'] < 36:
+                raise ValueError('steering.student_layer must be an integer in [0, 36)')
+            sa = steering['student_alpha']
+            if type(sa) not in (int, float) or not 0.0 < float(sa) <= 1.0:
+                raise ValueError('steering.student_alpha must lie in (0, 1]')
         if 'teacher_reference_rollouts' in config:
             path = config['teacher_reference_rollouts']
             if not isinstance(path, str) or not path.strip():
@@ -137,7 +173,8 @@ def training_arguments(config, mode, *, experiment, bank=None):
         'batch-size': training['batch_size'], 'total-steps': training['total_steps'],
         'max-response-length': sampling['max_response_tokens'], 'score-max-model-len': score_context,
         'evaluation-max-response-length': evaluation.get('max_response_tokens', sampling['max_response_tokens']),
-        'presence-penalty': sampling['presence_penalty'], 'evaluation-freq': evaluation['every'],
+        'presence-penalty': sampling['presence_penalty'],
+        'evaluation-freq': (training['total_steps'] + 1 if config['schedule'] == 'quick' and evaluation['every'] in (0, -1, None) else evaluation['every']),
         'save-freq': checkpoint['archive_every'], 'checkpoint-retention': checkpoint['retention'],
         'gpu-ids': ','.join(map(str, gpu['ids'])), 'wait-seconds': gpu['wait_seconds'],
         'gpu-profile': gpu.get('profile'), 'student-vllm-runner': gpu.get('student_vllm_runner'),
@@ -163,6 +200,14 @@ def training_arguments(config, mode, *, experiment, bank=None):
             flags['sv-apply-prefix-tokens'] = steering['apply_prefix_tokens']
         if steering.get('apply_low_entropy_quantile') is not None:
             flags['sv-apply-low-entropy-quantile'] = steering['apply_low_entropy_quantile']
+        if steering.get('orth_axes') is not None:
+            flags['sv-orth-axes'] = steering['orth_axes']
+        if steering.get('zeroleak_gamma') is not None:
+            flags['sv-zeroleak-gamma'] = steering['zeroleak_gamma']
+        if steering.get('student_sv_path') is not None:
+            flags['sv-student-sv-path'] = steering['student_sv_path']
+            flags['sv-student-layer'] = steering['student_layer']
+            flags['sv-student-alpha'] = steering['student_alpha']
     argv = [mode]
     for flag, value in flags.items():
         if value is not None:
@@ -173,6 +218,8 @@ def training_arguments(config, mode, *, experiment, bank=None):
         'no-actor-activation-offload': not gpu.get('actor_activation_offload', True),
         'keep-teacher-resident': gpu.get('keep_teacher_resident', False),
         'split-a100-rollout': gpu.get('split_a100_rollout', False),
+        'sv-protect-math-tokens': method == 'dynamic' and bool(steering.get('protect_math_tokens', False)),
+        'sv-per-question': method == 'dynamic' and bool(steering.get('per_question', False)),
     }
     argv.extend(f'--{flag}' for flag, enabled in switches.items() if enabled)
     return argv

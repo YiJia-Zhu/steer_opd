@@ -25,25 +25,29 @@ SUITES = (
     ('MATH-100', 100, 1, 'accuracy'),
     ('AIME2025', 30, 4, 'avg@4'),
 )
+EXTRA_SUITES = (
+    ('MATH-500', 500, 1, 'accuracy'),
+)
 
 
 def load_benchmark_rows(selected_names=None):
     selected = set(selected_names or (s[0] for s in SUITES))
     rows = []
-    # 1. MATH-100 (first 100 of MATH-500/test.jsonl)
-    if 'MATH-100' in selected:
-        math_path = ROOT / 'assets/datasets/MATH-500/test.jsonl'
-        math_items = [json.loads(line) for line in math_path.read_text().splitlines() if line.strip()][:100]
-        for i, item in enumerate(math_items):
-            rows.append({
-                'benchmark': 'MATH-100',
-                'data_source': 'steer_eval_MATH-500',
-                'question_id': f'MATH-500/test.jsonl:{i}',
-                'sample_id': f'MATH-500/test.jsonl:{i}',
-                'sample_index': 0,
-                'question': item['problem'],
-                'ground_truth': str(item['answer']).strip(),
-            })
+    # 1. MATH-100 (first 100 of MATH-500/test.jsonl) or full MATH-500
+    for bname, limit in (('MATH-100', 100), ('MATH-500', 500)):
+        if bname in selected:
+            math_path = ROOT / 'assets/datasets/MATH-500/test.jsonl'
+            math_items = [json.loads(line) for line in math_path.read_text().splitlines() if line.strip()][:limit]
+            for i, item in enumerate(math_items):
+                rows.append({
+                    'benchmark': bname,
+                    'data_source': 'steer_eval_MATH-500',
+                    'question_id': f'MATH-500/test.jsonl:{i}',
+                    'sample_id': f'{bname}/test.jsonl:{i}' if bname == 'MATH-500' else f'MATH-500/test.jsonl:{i}',
+                    'sample_index': 0,
+                    'question': item['problem'],
+                    'ground_truth': str(item['answer']).strip(),
+                })
     # 2. AIME2025 avg@4 (15 I + 15 II, 4 samples each)
     if 'AIME2025' in selected:
         for part in ('I', 'II'):
@@ -66,14 +70,19 @@ def load_benchmark_rows(selected_names=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--run-dir', type=Path, required=True)
-    parser.add_argument('--step', type=int, required=True)
+    parser.add_argument('--run-dir', type=Path, required=True,
+                        help='Run directory (or reference run directory for engine config when --checkpoint-dir is set)')
+    parser.add_argument('--step', type=int, default=None)
+    parser.add_argument('--checkpoint-dir', type=Path, default=None,
+                        help='Optional standalone checkpoint folder (e.g. copied remote global_step_32)')
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--presence-penalty', type=float, default=0.0)
     parser.add_argument('--benchmarks', default='MATH-100,AIME2025',
                         help='Comma-separated subset of MATH-100,AIME2025 (e.g. MATH-100 for fast screening)')
     args = parser.parse_args()
-    valid_names = [s[0] for s in SUITES]
+    if args.checkpoint_dir is None and args.step is None:
+        parser.error('--step is required unless --checkpoint-dir is set')
+    valid_names = [s[0] for s in (*SUITES, *EXTRA_SUITES)]
     selected_names = tuple(x.strip() for x in args.benchmarks.split(',') if x.strip())
     if not selected_names or any(x not in valid_names for x in selected_names):
         parser.error(f'--benchmarks must be a subset of {valid_names}')
@@ -85,9 +94,26 @@ def main():
     rollout = config['actor_rollout_ref']['rollout']
     tokenizer_path = ROOT / plan['tokenizer_paths']['student']
 
-    if args.step == 0:
+    standalone_ckpt = args.checkpoint_dir.resolve() if args.checkpoint_dir is not None else None
+    if standalone_ckpt is not None:
+        receipt_path = standalone_ckpt / MODEL_RECEIPT
+        receipt = read_json(receipt_path)
+        expected_binding = digest({k: v for k, v in receipt.items() if k != 'binding'})
+        if receipt.get('schema') != 'opd_model_checkpoint_v1' or receipt.get('binding') != expected_binding:
+            raise ValueError('Standalone model checkpoint receipt identity is invalid')
+        if args.step is not None and args.step != receipt['step']:
+            raise ValueError(f"--step {args.step} does not match standalone checkpoint step {receipt['step']}")
+        eval_step = int(receipt['step'])
+        identity = {
+            'checkpoint': str(standalone_ckpt),
+            'plan_binding': receipt['plan_binding'],
+            'model_receipt_sha256': file_sha256(receipt_path),
+        }
+    elif args.step == 0:
+        eval_step = 0
         identity = {'initial_model_content_id': plan['assets']['model_content_ids']['student']}
     else:
+        eval_step = args.step
         ckpt = run / 'checkpoints' / f'global_step_{args.step}'
         receipt_path = ckpt / MODEL_RECEIPT
         receipt = read_json(receipt_path)
@@ -101,8 +127,8 @@ def main():
     }
     params_meta = {
         'schema': 'quick_suite_math100_aime4_v1',
-        'run_dir': str(run),
-        'step': args.step,
+        'run_dir': str(standalone_ckpt if standalone_ckpt is not None else run),
+        'step': eval_step,
         'model': identity,
         'seed': plan['seed'],
         'vllm': version('vllm'),
@@ -128,7 +154,22 @@ def main():
     ]
 
     model_path = ROOT / plan['student']
-    if args.step > 0:
+    if standalone_ckpt is not None:
+        for rel_name, meta in receipt['files'].items():
+            fpath = standalone_ckpt / rel_name
+            if not fpath.is_file() or fpath.stat().st_size != meta['bytes'] or file_sha256(fpath) != meta['sha256']:
+                raise ValueError(f'Standalone checkpoint file mismatch: {rel_name}')
+        export_id = {**identity, 'verl_revision': plan['verl_revision'], 'format': 'p0_hf_bfloat16'}
+        target = EXPORT_ROOT / digest(export_id)
+        model_export(
+            standalone_ckpt / 'actor',
+            target,
+            export_id,
+            sum(entry['bytes'] for entry in receipt['files'].values()),
+            materialize=True,
+        )
+        model_path = target / 'model'
+    elif eval_step > 0:
         ckpt = Path(identity['checkpoint'])
         receipt = validate_model_checkpoint(ckpt, plan)
         export_id = {**identity, 'verl_revision': plan['verl_revision'], 'format': 'p0_hf_bfloat16'}
@@ -176,7 +217,7 @@ def main():
     outputs = llm.generate([{'prompt_token_ids': p} for p in prompts], sp_list, use_tqdm=True)
     packed = pack_outputs([{'id': r['sample_id']} for r in rows], prompts, outputs, n=1)
 
-    by_bench = {'MATH-100': [], 'AIME2025': []}
+    by_bench = {'MATH-100': [], 'AIME2025': [], 'MATH-500': []}
     all_responses = []
     for row, res, sd in zip(rows, packed, seeds, strict=True):
         acc = int(compute_score(row['data_source'], res['text'], row['ground_truth'])['acc'])
@@ -193,8 +234,13 @@ def main():
         all_responses.append(rec)
         by_bench[row['benchmark']].append(rec)
 
-    summary = {'run_dir': str(run), 'step': args.step, 'presence_penalty': args.presence_penalty, 'benchmarks': {}}
-    for bname, count, samples, metric in SUITES:
+    summary = {
+        'run_dir': str(standalone_ckpt if standalone_ckpt is not None else run),
+        'step': eval_step,
+        'presence_penalty': args.presence_penalty,
+        'benchmarks': {},
+    }
+    for bname, count, samples, metric in (*SUITES, *EXTRA_SUITES):
         if bname not in selected_names:
             continue
         items = by_bench[bname]

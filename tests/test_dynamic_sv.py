@@ -423,5 +423,154 @@ def test_low_entropy_teacher_gates_and_request_roundtrip(dynamic_src, tmp_path):
         assert r['apply_gates'] == [(idx % 2 == 0) for idx in range(len(r['token_ids']))]
 
 
+def test_math_token_protection_and_compass_orth_axes(dynamic_src, tmp_path):
+    dynamic = module(dynamic_src, 'dynamic_sv')
+
+    # 1. Math token protection: steer discourse/markdown style ('We', ' **'), protect digits/ops/LaTeX ('42', '=', '\\boxed')
+    raw_lookup = {
+        10: b'We',
+        11: b' **',
+        12: b'Step',
+        13: b' 42',
+        14: b' = ',
+        15: b'\\boxed',
+        16: b'Wait',
+        99: b'<|im_end|>',
+    }
+    alignment = {
+        'source_token_ids': [1, 2, 3, 4, 5, 6, 7],
+        'native_response_ids': {'teacher': [10, 11, 12, 13, 14, 15, 16, 99]},
+        'units': [
+            {'valid': True, 'ranges': {'student': [0, 1], 'teacher': [0, 1]}},  # 'We' h=0.01 -> True
+            {'valid': True, 'ranges': {'student': [1, 2], 'teacher': [1, 3]}},  # ' **Step' h=0.02 -> True
+            {'valid': True, 'ranges': {'student': [2, 3], 'teacher': [3, 4]}},  # ' 42' h=0.01 (digit!) -> False
+            {'valid': True, 'ranges': {'student': [3, 4], 'teacher': [4, 5]}},  # ' = ' h=0.01 (op!) -> False
+            {'valid': True, 'ranges': {'student': [4, 5], 'teacher': [5, 6]}},  # '\\boxed' h=0.01 (latex!) -> False
+            {'valid': True, 'ranges': {'student': [5, 6], 'teacher': [6, 7]}},  # 'Wait' h=1.80 (hi fork!) -> False
+            {'valid': True, 'ranges': {'student': [6, 7], 'teacher': [7, 8]}},  # EOS 99 -> False
+        ],
+    }
+    student_h = [0.01, 0.02, 0.01, 0.01, 0.01, 1.80, 0.0]
+    gates = dynamic.build_low_entropy_teacher_gates(
+        alignment, student_h, {99}, quantile=0.80, teacher_raw_bytes=raw_lookup, protect_math_tokens=True,
+    )
+    assert gates == [True, True, True, False, False, False, False, False]
+
+    # 2. Compass scale-axis orthogonalization in direction_from_probe_multi
+    axes_path = ROOT / '.runtime' / 'tmp_test_scale_axes.pt'
+    axes_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        torch.save({'all': {35: torch.tensor([2.0, 0.0, 0.0])}}, axes_path)
+        rel_path = str(axes_path.relative_to(ROOT))
+        axes, sha = dynamic.load_orth_axes_multi(rel_path, layers=[35])
+        torch.testing.assert_close(axes[35], torch.tensor([1.0, 0.0, 0.0]))
+        pools = {35: {'q1': torch.tensor([0.0, 0.0, 0.0]), 'q2': torch.tensor([0.0, 0.0, 0.0])}}
+        stu = {35: {'q1': torch.tensor([3.0, 4.0, 0.0]), 'q2': torch.tensor([3.0, 4.0, 0.0])}}
+        vecs, ema, summary = dynamic.direction_from_probe_multi(
+            stu, pools, layers=[35], operator='slerp', alpha=0.05, ema_beta=0.85, orth_axes_by_layer=axes,
+        )
+        # Raw diff [3, 4, 0] projected orthogonal to [1, 0, 0] -> [0, 4, 0] -> unit [0, 1, 0], cos = 3/5 = 0.6
+        torch.testing.assert_close(vecs[35], torch.tensor([0.0, 1.0, 0.0]))
+        assert abs(summary['per_layer']['35']['cos_raw_vs_orth_axis'] - 0.6) < 1e-6
+    finally:
+        axes_path.unlink(missing_ok=True)
+
+
+def test_zeroleak_sv_offload_and_per_question_directions(dynamic_src):
+    from steer_opd.resumable_core import digest
+    dynamic = module(dynamic_src, 'dynamic_sv')
+    losses = module(dynamic_src, 'losses')
+
+    # 1. Zero-KV-leakage sign-preserving SV style offloading inside distillation_loss
+    # Unit 0: style token (student [0, 2], teacher [0, 1]): A0 = -0.4 - (-1.0) = +0.6; steered = -0.55 -> dSV = -0.15 (opposes +0.6!)
+    #   With gamma=2.0 -> +0.6 - 2.0 * 0.15 = +0.3 (shrunk toward 0, never flips sign)
+    # Unit 1: protected math/fork token (student [2, 3], teacher [1, 2]): A0 = -0.2 - (-1.2) = +1.0; style_mask=False -> +1.0 (0% washout!)
+    # Unit 2: style token where SV agrees with A0 (student [3, 4], teacher [2, 3]): A0 = -2.0 - (-0.5) = -1.5; steered = -2.2 -> dSV = -0.2 (same sign!)
+    #   relief = 0 -> -1.5 preserved 100%!
+    plan = {
+        'source_token_ids': [10, 11, 12, 13],
+        'native_response_ids': {'student': [10, 11, 12, 13], 'teacher': [20, 21, 22]},
+        'alignment_mask': [True, True, True, True],
+        'units': [
+            {'byte_start': 0, 'byte_end': 2, 'ranges': {'student': [0, 2], 'teacher': [0, 1]}, 'valid': True, 'reason': None},
+            {'byte_start': 2, 'byte_end': 3, 'ranges': {'student': [2, 3], 'teacher': [1, 2]}, 'valid': True, 'reason': None},
+            {'byte_start': 3, 'byte_end': 4, 'ranges': {'student': [3, 4], 'teacher': [2, 3]}, 'valid': True, 'reason': None},
+        ],
+    }
+    plan['alignment_id'] = digest(plan)
+    s_mask = dynamic.build_student_style_mask(plan, [True, False, True])
+    assert s_mask == [True, True, False, True]
+    s_lp = torch.tensor([-1.0, -1.0, -1.2, -0.5], requires_grad=True)
+    t_raw = torch.tensor([-0.4, -0.2, -2.0])
+    t_steered = torch.tensor([-0.55, -0.9, -2.2])
+    out = losses.distillation_loss(
+        plan, s_lp, t_raw, steered_teacher_logps=t_steered, style_mask=s_mask, zeroleak_gamma=2.0,
+    )
+    torch.testing.assert_close(out.advantages, torch.tensor([0.3, 0.3, 1.0, -1.5]))
+
+    # Clamp check: large gamma=10.0 shrinks style unit 0 to exactly 0.0, NEVER flipping sign to negative!
+    out_clamped = losses.distillation_loss(
+        plan, s_lp, t_raw, steered_teacher_logps=t_steered, style_mask=s_mask, zeroleak_gamma=10.0,
+    )
+    torch.testing.assert_close(out_clamped.advantages, torch.tensor([0.0, 0.0, 1.0, -1.5]))
+
+    # 2. Per-question shrinkage SV directions
+    groups = [[{'question_id': 'qA'}], [{'question_id': 'qB'}]]
+    # qA diff = [4, 0], qB diff = [0, 4] -> global = [2, 2]
+    paired = [
+        [torch.tensor([4.0, 0.0]), torch.tensor([0.0, 0.0])],
+        [torch.tensor([0.0, 4.0]), torch.tensor([0.0, 0.0])],
+    ]
+    by_q, g_vec, p_sum = dynamic.per_question_directions_from_batch(
+        groups, paired, layer=35, operator='slerp', alpha=0.08, shrinkage=0.5,
+    )
+    assert p_sum['per_question'] is True and set(by_q) == {'qA', 'qB'}
+    assert by_q['qA'][35][0] > by_q['qA'][35][1]
+    assert by_q['qB'][35][1] > by_q['qB'][35][0]
+    assert abs(float(by_q['qA'][35].norm()) - 1.0) < 1e-6
+
+
+def test_student_side_sv_baseline_offloading(dynamic_src):
+    from steer_opd.resumable_core import digest
+    dynamic = module(dynamic_src, 'dynamic_sv')
+    losses = module(dynamic_src, 'losses')
+
+    # 1. Student low-entropy gate + math protection + EOS protection
+    raw_s = {1: b'We', 2: b' 42', 3: b' are', 4: b'Suppose', 99: b'<|im_end|>'}
+    s_gates = dynamic.build_low_entropy_student_gates(
+        [1, 2, 3, 4, 99], [0.01, 0.01, 0.02, 1.50, 0.0], {99},
+        quantile=0.75, student_raw_bytes=raw_s, protect_math_tokens=True,
+    )
+    assert s_gates == [True, False, True, False, False]
+
+    # 2. Student-side style-offloaded baseline in distillation_loss:
+    # A = mean_span(log T) - (mean_span(log S_k) + [mean_span(log S0_steered) - mean_span(log S0_raw)])
+    plan = {
+        'source_token_ids': [10, 11],
+        'native_response_ids': {'student': [10, 11], 'teacher': [20, 21]},
+        'alignment_mask': [True, True],
+        'units': [
+            {'byte_start': 0, 'byte_end': 2, 'ranges': {'student': [0, 1], 'teacher': [0, 1]}, 'valid': True, 'reason': None},
+            {'byte_start': 2, 'byte_end': 4, 'ranges': {'student': [1, 2], 'teacher': [1, 2]}, 'valid': True, 'reason': None},
+        ],
+    }
+    plan['alignment_id'] = digest(plan)
+    # Token 0 (Qwen3 style word): T=-1.2, S_k=-0.4 (vanilla A=-0.8); steering S0 toward T shifts S0 from -0.4 -> -1.0 (delta=-0.6)
+    #   Offloaded A = -1.2 - (-0.4 + (-0.6)) = -0.2 (75% style penalty offloaded!)
+    # Token 1 (reasoning fork): T=-0.3, S_k=-1.1 (vanilla A=+0.8); S0_steered == S0_raw == -1.0 (delta=0.0)
+    #   Offloaded A = +0.8 (100% preserved!)
+    s_k = torch.tensor([-0.4, -1.1], requires_grad=True)
+    t_raw = torch.tensor([-1.2, -0.3])
+    s0_raw = torch.tensor([-0.4, -1.0])
+    s0_steered = torch.tensor([-1.0, -1.0])
+    out = losses.distillation_loss(
+        plan, s_k, t_raw, student_anchor_logps=s0_raw, steered_student_logps=s0_steered,
+    )
+    torch.testing.assert_close(out.advantages, torch.tensor([-0.2, 0.8]))
+
+
+
+
+
 
 

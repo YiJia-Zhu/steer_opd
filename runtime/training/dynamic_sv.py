@@ -123,8 +123,8 @@ def generate_references(engine, codec, groups, sampling, *, max_model_len):
 
 
 def capture_answer_means(engine, tokenizer, student_tokenizer, groups, references, *,
-                         layer, hidden_size, max_context_len):
-    """Read both answer sets with the static SV answer-body pooling protocol."""
+                         layer, hidden_size, max_context_len, prefix_tokens=None):
+    """Read both answer sets with the static SV answer-body (or prefix-capped) pooling protocol."""
     from easysteer.capture import capture
     from vllm.capture import SelectSpec
 
@@ -140,8 +140,11 @@ def capture_answer_means(engine, tokenizer, student_tokenizer, groups, reference
         paired_means.append([] if usable else None)
         if usable:
             for item in encodings:
-                tokens = item['input_ids']
-                positions = list(range(len(item['prompt_ids']), len(tokens)))
+                resp_start = len(item['prompt_ids'])
+                resp_end = (min(len(item['input_ids']), resp_start + int(prefix_tokens))
+                            if prefix_tokens else len(item['input_ids']))
+                tokens = item['input_ids'][:resp_end]
+                positions = list(range(resp_start, resp_end))
                 work.append((group_index, tokens, positions))
     if not work:
         return paired_means
@@ -184,6 +187,39 @@ def direction_from_batch(paired_means, *, layer, operator, alpha):
         mu_t = torch.stack([means[-1] for means in valid]).mean(0)
         return {layer: (mu_t, mu_t + 2.0 * direction)}, summary
     return {layer: direction / norm if operator == 'slerp' else direction * alpha}, summary
+
+
+def per_question_directions_from_batch(groups, paired_means, *, layer, operator, alpha, shrinkage=0.5):
+    """Compute per-question shrinkage-stabilized (S_q - T_q) SV directions (arXiv:2610.40998 Per-Sample Slerp)."""
+    global_vecs, summary = direction_from_batch(paired_means, layer=layer, operator=operator, alpha=alpha)
+    summary['per_question'] = True
+    summary['shrinkage'] = float(shrinkage)
+    if not summary['injected']:
+        return {}, {}, summary
+    valid_pairs = [(group[0]['question_id'], torch.stack(means[:-1]).mean(0) - means[-1])
+                   for group, means in zip(groups, paired_means, strict=True) if means is not None]
+    global_dir = torch.stack([d for _, d in valid_pairs]).mean(0)
+    g_norm = float(global_dir.norm().item())
+    g_unit = global_dir / g_norm
+    vectors_by_qid = {}
+    cos_list = []
+    w = float(shrinkage)
+    for qid, dq in valid_pairs:
+        dq_norm = float(dq.norm().item())
+        if not math.isfinite(dq_norm) or dq_norm < 1e-8:
+            vectors_by_qid[qid] = global_vecs
+            continue
+        dq_unit = dq / dq_norm
+        cos_list.append(float(torch.dot(dq_unit, g_unit).item()))
+        if operator == 'slerp':
+            blended = (1.0 - w) * dq_unit + w * g_unit
+            b_norm = float(blended.norm().item())
+            vectors_by_qid[qid] = {layer: blended / b_norm if b_norm >= 1e-8 else g_unit}
+        else:
+            blended = (1.0 - w) * dq + w * global_dir
+            vectors_by_qid[qid] = {layer: blended * alpha}
+    summary['mean_cos_question_vs_global'] = float(sum(cos_list) / len(cos_list)) if cos_list else None
+    return vectors_by_qid, global_vecs, summary
 
 
 def load_probe_set(path, *, expected_sha256=None):
@@ -389,12 +425,14 @@ def capture_probe_student_means(engine, teacher_tokenizer, records, *, layer, hi
 
 
 def direction_from_probe(student_means, teacher_pools, *, layer, operator, alpha,
-                         prev_direction=None, ema_beta=0.85):
-    """Compute paired (S+ - T+) direction from clean probe rollouts with EMA smoothing."""
+                         prev_direction=None, ema_beta=0.85, orth_axis=None):
+    """Compute paired (S+ - T+) direction from clean probe rollouts with optional scale-axis projection and EMA."""
     paired_qids = [qid for qid in student_means if qid in teacher_pools]
     summary = {
         'usable_questions': len(paired_qids),
         'raw_direction_norm': 0.0,
+        'pre_orth_direction_norm': 0.0,
+        'cos_raw_vs_orth_axis': None,
         'ema_direction_norm': 0.0,
         'cos_raw_vs_prev': None,
         'ema_beta': float(ema_beta),
@@ -403,9 +441,24 @@ def direction_from_probe(student_means, teacher_pools, *, layer, operator, alpha
     if paired_qids:
         diffs = [student_means[qid].float() - teacher_pools[qid].float() for qid in paired_qids]
         raw_dir = torch.stack(diffs).mean(0)
+        pre_norm = float(raw_dir.norm().item())
+        if not math.isfinite(pre_norm):
+            raise ValueError('Nonfinite probe dynamic SV direction')
+        summary['pre_orth_direction_norm'] = pre_norm
+        if orth_axis is not None:
+            u = orth_axis.detach().cpu().float()
+            u_norm = float(u.norm().item())
+            if not math.isfinite(u_norm) or u_norm < 1e-8 or u.shape != raw_dir.shape:
+                raise ValueError('Invalid orthogonalization axis for dynamic SV')
+            u = u / u_norm
+            if pre_norm >= 1e-8:
+                summary['cos_raw_vs_orth_axis'] = float(
+                    torch.nn.functional.cosine_similarity(raw_dir.unsqueeze(0), u.unsqueeze(0)).item()
+                )
+            raw_dir = raw_dir - torch.dot(raw_dir, u) * u
         raw_norm = float(raw_dir.norm().item())
         if not math.isfinite(raw_norm):
-            raise ValueError('Nonfinite probe dynamic SV direction')
+            raise ValueError('Nonfinite orthogonalized probe dynamic SV direction')
         summary['raw_direction_norm'] = raw_norm
         if prev_direction is not None and ema_beta > 0.0:
             prev_f = prev_direction.float()
@@ -495,11 +548,63 @@ def capture_probe_student_means_multi(engine, teacher_tokenizer, records, *, lay
     return means
 
 
+def load_orth_axes_multi(path, *, layers, key='all', expected_sha256=None):
+    """Load pre-cached unit scale/nuisance axes per layer for orthogonal SV projection."""
+    layers = [int(l) for l in layers]
+    if not layers or len(set(layers)) != len(layers):
+        raise ValueError(f'Expected unique nonempty layers for orth_axes, got {layers}')
+    raw_path = ROOT / path
+    sha256 = hashlib.sha256(raw_path.read_bytes()).hexdigest()
+    if expected_sha256 is not None and sha256 != expected_sha256:
+        raise ValueError(f'Frozen SV orthogonalization axes changed: {path}')
+    obj = torch.load(raw_path, map_location='cpu', weights_only=True)
+    if isinstance(obj, dict) and key in obj and isinstance(obj[key], dict):
+        obj = obj[key]
+    if not isinstance(obj, dict) or not obj:
+        raise ValueError(f'Expected a nonempty orth_axes dict: {path}')
+    axes = {}
+    for layer in layers:
+        k = layer if layer in obj else str(layer)
+        if k not in obj or not isinstance(obj[k], torch.Tensor):
+            raise ValueError(f'Orthogonalization axes missing tensor at layer {layer}: {path}')
+        vec = obj[k].detach().cpu().float()
+        norm = float(vec.norm().item())
+        if vec.ndim != 1 or not torch.isfinite(vec).all() or norm < 1e-8:
+            raise ValueError(f'Invalid orthogonalization axis at layer {layer}: {path}')
+        axes[layer] = vec / norm
+    return axes, sha256
+
+
+def load_student_sv_direction(path, *, layer, operator, alpha, expected_sha256=None):
+    """Load pre-cached student-space (T+ - S+) steering direction at target student layer."""
+    raw_path = ROOT / path
+    sha256 = hashlib.sha256(raw_path.read_bytes()).hexdigest()
+    if expected_sha256 is not None and sha256 != expected_sha256:
+        raise ValueError(f'Frozen student SV bank changed: {path}')
+    obj = torch.load(raw_path, map_location='cpu', weights_only=True)
+    if isinstance(obj, dict) and 'directions' in obj and isinstance(obj['directions'], dict):
+        obj = obj['directions']
+    if not isinstance(obj, dict) or not obj:
+        raise ValueError(f'Expected nonempty student SV directions dict: {path}')
+    key = int(layer) if int(layer) in obj else str(int(layer))
+    if key not in obj or not isinstance(obj[key], torch.Tensor):
+        raise ValueError(f'Student SV missing tensor at layer {layer}: {path}')
+    vec = obj[key].detach().cpu().float()
+    norm = float(vec.norm().item())
+    if vec.ndim != 1 or not torch.isfinite(vec).all() or norm < 1e-8:
+        raise ValueError(f'Invalid student SV tensor at layer {layer}: {path}')
+    if not alpha:
+        return {}, sha256
+    out_vec = vec / norm if operator == 'slerp' else vec * float(alpha)
+    return {int(layer): out_vec}, sha256
+
+
 def direction_from_probe_multi(student_means_by_layer, teacher_pools_by_layer, *, layers, operator, alpha,
-                               prev_directions=None, ema_beta=0.85):
+                               prev_directions=None, ema_beta=0.85, orth_axes_by_layer=None):
     """Compute paired (S+ - T+) EMA directions independently for each layer in layers."""
     layers = [int(l) for l in layers]
     prev_directions = prev_directions or {}
+    orth_axes_by_layer = orth_axes_by_layer or {}
     vectors = {}
     new_ema = {}
     per_layer = {}
@@ -508,6 +613,7 @@ def direction_from_probe_multi(student_means_by_layer, teacher_pools_by_layer, *
             student_means_by_layer.get(layer, {}), teacher_pools_by_layer[layer],
             layer=layer, operator=operator, alpha=alpha,
             prev_direction=prev_directions.get(layer), ema_beta=ema_beta,
+            orth_axis=orth_axes_by_layer.get(layer),
         )
         vectors.update(vecs_l)
         if ema_l is not None:
@@ -558,13 +664,24 @@ def student_h16_from_top_logprobs(top_logps):
     return h16.detach().cpu().numpy().astype(np.float64)
 
 
-def build_low_entropy_teacher_gates(alignment, student_h16, teacher_eos_ids, *, quantile):
+MATH_CONTENT_BYTES = frozenset(b'0123456789=+-/^\\')
+
+
+def is_math_content_bytes(raw_bytes):
+    """Return True if raw UTF-8 token bytes contain ASCII digits, arithmetic signs/operators, or LaTeX backslash."""
+    return any(b in MATH_CONTENT_BYTES for b in raw_bytes)
+
+
+def build_low_entropy_teacher_gates(alignment, student_h16, teacher_eos_ids, *, quantile,
+                                    teacher_raw_bytes=None, protect_math_tokens=False):
     """Build per-teacher-token boolean gates that steer ONLY low-entropy routine/style spans
     (student H16 <= per-trajectory quantile) and leave top-(1-q) high-entropy reasoning forks,
-    unaligned spans, and any EOS tokens unsteered (gate=False, 100% raw teacher).
+    optional math/digit/LaTeX spans, unaligned spans, and any EOS tokens unsteered (gate=False).
     """
     if type(quantile) not in (int, float) or not 0.0 < float(quantile) < 1.0:
         raise ValueError('low_entropy_quantile must lie strictly in (0, 1)')
+    if protect_math_tokens and teacher_raw_bytes is None:
+        raise ValueError('protect_math_tokens=True requires teacher_raw_bytes lookup table')
     teacher_ids = alignment['native_response_ids']['teacher']
     n_teacher = len(teacher_ids)
     h_arr = np.asarray(student_h16, dtype=np.float64)
@@ -587,22 +704,61 @@ def build_low_entropy_teacher_gates(alignment, student_h16, teacher_eos_ids, *, 
         h_span = float(h_arr[s_lo:s_hi].max())
         if not math.isfinite(h_span):
             continue
-        valid_units.append((t_lo, t_hi, h_span))
+        is_math = False
+        if protect_math_tokens:
+            span_bytes = b''.join(teacher_raw_bytes[int(teacher_ids[t])] for t in range(t_lo, t_hi))
+            is_math = is_math_content_bytes(span_bytes)
+        valid_units.append((t_lo, t_hi, h_span, is_math))
 
     gates = [False] * n_teacher
     if len(valid_units) < 2:
         return gates
 
-    span_entropies = np.array([h for _, _, h in valid_units], dtype=np.float64)
+    span_entropies = np.array([h for _, _, h, _ in valid_units], dtype=np.float64)
     threshold = float(np.quantile(span_entropies, float(quantile)))
-    for t_lo, t_hi, h_span in valid_units:
-        if h_span <= threshold:
+    for t_lo, t_hi, h_span, is_math in valid_units:
+        if h_span <= threshold and not is_math:
             for t in range(t_lo, t_hi):
                 gates[t] = True
 
     for idx, tid in enumerate(teacher_ids):
         if tid in eos_set:
             gates[idx] = False
+    return gates
+
+
+def build_low_entropy_student_gates(student_token_ids, student_h16, student_eos_ids, *, quantile,
+                                    student_raw_bytes=None, protect_math_tokens=False):
+    """Build per-student-token boolean gates that steer ONLY low-entropy routine/style tokens
+    and leave top-(1-q) high-entropy reasoning forks, optional math tokens, and EOS unsteered.
+    """
+    if type(quantile) not in (int, float) or not 0.0 < float(quantile) < 1.0:
+        raise ValueError('low_entropy_quantile must lie strictly in (0, 1)')
+    if protect_math_tokens and student_raw_bytes is None:
+        raise ValueError('protect_math_tokens=True requires student_raw_bytes lookup table')
+    n = len(student_token_ids)
+    h_arr = np.asarray(student_h16, dtype=np.float64)
+    if h_arr.shape != (n,):
+        raise ValueError('student_h16 length does not match student_token_ids')
+    if n == 0:
+        return []
+    eos_set = set(student_eos_ids)
+    valid = []
+    for idx, tid in enumerate(student_token_ids):
+        if tid in eos_set:
+            continue
+        hv = float(h_arr[idx])
+        if not math.isfinite(hv):
+            continue
+        is_math = is_math_content_bytes(student_raw_bytes[int(tid)]) if protect_math_tokens else False
+        valid.append((idx, hv, is_math))
+    gates = [False] * n
+    if len(valid) < 2:
+        return gates
+    threshold = float(np.quantile(np.array([hv for _, hv, _ in valid], dtype=np.float64), float(quantile)))
+    for idx, hv, is_math in valid:
+        if hv <= threshold and not is_math:
+            gates[idx] = True
     return gates
 
 
@@ -631,5 +787,47 @@ def build_apply_gates(token_ids, eos_ids, *, apply_prefix_tokens=None, precomput
             if tid in eos_set:
                 gates[i] = False
     return gates
+
+
+def build_student_style_mask(alignment, teacher_style_gates):
+    """Project per-teacher-token boolean style gates onto aligned native student token positions."""
+    n_student = len(alignment['source_token_ids'])
+    n_teacher = len(alignment['native_response_ids']['teacher'])
+    if len(teacher_style_gates) != n_teacher:
+        raise ValueError('teacher_style_gates length does not match native teacher response length')
+    mask = [False] * n_student
+    for u in alignment['units']:
+        if not u.get('valid'):
+            continue
+        s_lo, s_hi = u['ranges']['student']
+        t_lo, t_hi = u['ranges']['teacher']
+        if s_hi <= s_lo or t_hi <= t_lo:
+            continue
+        if all(teacher_style_gates[t] for t in range(t_lo, t_hi)):
+            for s_idx in range(s_lo, s_hi):
+                mask[s_idx] = True
+    return mask
+
+
+def apply_zeroleak_sv_offload(teacher_signal, steered_mean, teacher_mean, valid_mask, style_mask, *, gamma):
+    """Zero-KV-leakage sign-preserving SV style offloading on style-gated spans only.
+
+    Spans outside style_mask (all high-entropy reasoning forks, protected math tokens, and EOS)
+    retain 100% exact unsteered teacher_signal with zero KV/GDN state leakage. On style_mask spans,
+    when smooth full-sequence SV steering shifts teacher logprob toward closing the gap A0
+    (i.e. A0 * dSV < 0), |A0| is shrunk toward 0 by gamma * |dSV| without ever crossing zero.
+    """
+    if gamma is None or float(gamma) <= 0.0:
+        return teacher_signal
+    smask = valid_mask.bool() & torch.as_tensor(style_mask, dtype=torch.bool, device=teacher_signal.device)
+    if not smask.any():
+        return teacher_signal
+    out = teacher_signal.clone()
+    dsv = (steered_mean - teacher_mean)[smask]
+    a0 = out[smask]
+    sgn = torch.sign(a0)
+    relief = torch.clamp(-sgn * dsv, min=0.0)
+    out[smask] = sgn * torch.clamp(a0.abs() - float(gamma) * relief, min=0.0)
+    return out
 
 
