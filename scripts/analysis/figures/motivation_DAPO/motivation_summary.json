@@ -1,0 +1,212 @@
+{
+  "schema": "motivation_dapo_v2_deficitslerp",
+  "dataset": "DAPO-Math-17k (dapo_probe64 + dapo_diag_n1024_v1)",
+  "parameters": {
+    "v4_1b": {
+      "layer": 35,
+      "prefix_tokens": 512,
+      "operator": "slerp",
+      "alpha": 0.05,
+      "low_entropy_quantile": 0.8
+    },
+    "deficit_slerp": {
+      "layer": 35,
+      "prefix_tokens": 512,
+      "operator": "deficit_slerp",
+      "alpha": 0.22,
+      "low_entropy_quantile": null
+    },
+    "naive_slerp": {
+      "layer": 35,
+      "prefix_tokens": 512,
+      "operator": "slerp",
+      "alpha": 0.05,
+      "low_entropy_quantile": null
+    }
+  },
+  "corpus": {
+    "aligned_trajectories": 496,
+    "aligned_spans": 931809
+  },
+  "fig1_trajectory_mismatch": {
+    "files": [
+      "/data/8T/xgr/zyj/steer_opd/scripts/analysis/figures/motivation_DAPO/fig1_trajectory_mismatch.png",
+      "/data/8T/xgr/zyj/steer_opd/scripts/analysis/figures/motivation_DAPO/fig1_trajectory_mismatch.pdf"
+    ],
+    "trajectory_index": 364,
+    "question_id": "dapo-11ea79d81e9d41efe72f8f0d",
+    "rho_vanilla": 0.6027,
+    "rho_deficitslerp_022": 0.7037,
+    "low_entropy_mae_vanilla": 0.2559,
+    "low_entropy_mae_v4_1b": 0.2043,
+    "low_entropy_mae_deficitslerp_022": 0.0553
+  },
+  "fig2_representation_orthogonality": {
+    "files": [
+      "/data/8T/xgr/zyj/steer_opd/scripts/analysis/figures/motivation_DAPO/fig2_representation_orthogonality.png",
+      "/data/8T/xgr/zyj/steer_opd/scripts/analysis/figures/motivation_DAPO/fig2_representation_orthogonality.pdf"
+    ],
+    "l35_cos_style_vs_correctness": 0.00339,
+    "l35_angle_degrees": 89.806,
+    "l35_d_prime": 8.1085,
+    "mixed_questions_for_v_corr": 51,
+    "layer_compass": {
+      "31": {
+        "norm_S4B_minus_T35B": 1.0308467149734497,
+        "cos_ST_vs_RT_corr": 0.06523086130619049,
+        "cos_ST_vs_v_orth": 0.9978702068328857
+      },
+      "33": {
+        "norm_S4B_minus_T35B": 1.5579781532287598,
+        "cos_ST_vs_RT_corr": 0.045946650207042694,
+        "cos_ST_vs_v_orth": 0.9989439249038696
+      },
+      "35": {
+        "norm_S4B_minus_T35B": 1.8372583389282227,
+        "cos_ST_vs_RT_corr": 0.08570294827222824,
+        "cos_ST_vs_v_orth": 0.9963206052780151
+      },
+      "36": {
+        "norm_S4B_minus_T35B": 2.474642515182495,
+        "cos_ST_vs_RT_corr": 0.09203498065471649,
+        "cos_ST_vs_v_orth": 0.9957555532455444
+      },
+      "37": {
+        "norm_S4B_minus_T35B": 2.9233286380767822,
+        "cos_ST_vs_RT_corr": 0.17220339179039001,
+        "cos_ST_vs_v_orth": 0.9850612282752991
+      },
+      "38": {
+        "norm_S4B_minus_T35B": 3.5937297344207764,
+        "cos_ST_vs_RT_corr": 0.3125974237918854,
+        "cos_ST_vs_v_orth": 0.9498857259750366
+      },
+      "39": {
+        "norm_S4B_minus_T35B": 5.818368434906006,
+        "cos_ST_vs_RT_corr": 0.7403080463409424,
+        "cos_ST_vs_v_orth": 0.6722677946090698
+      }
+    }
+  },
+  "fig3_dual_symptoms_and_collapse": {
+    "files": [
+      "/data/8T/xgr/zyj/steer_opd/scripts/analysis/figures/motivation_DAPO/fig3_dual_symptoms_and_collapse.png",
+      "/data/8T/xgr/zyj/steer_opd/scripts/analysis/figures/motivation_DAPO/fig3_dual_symptoms_and_collapse.pdf"
+    ],
+    "decile_gap_reduction_pct_deficitslerp_022": [
+      63.931,
+      42.838,
+      32.466,
+      24.367,
+      22.72,
+      18.113,
+      16.603,
+      13.069,
+      9.287,
+      4.561
+    ],
+    "decile_gap_reduction_pct_v4_1b_005_q80": [
+      18.894,
+      11.037,
+      8.273,
+      6.1,
+      6.6,
+      6.168,
+      6.729,
+      6.337,
+      2.454,
+      1.608
+    ],
+    "decile_gap_reduction_pct_naive_slerp_005": [
+      17.914,
+      11.231,
+      8.622,
+      6.148,
+      6.934,
+      6.512,
+      7.242,
+      6.93,
+      6.62,
+      5.697
+    ],
+    "token_role_mean_vanilla_advantage": {
+      "Conclude (Tail Closing)": -0.4779,
+      "Math Symbols (Digits / Ops)": -0.046,
+      "Framing Text (Low-H Style)": -0.0681,
+      "Pseudo-Reflect (Wait / Altern.)": 0.2813
+    },
+    "token_role_mean_deficitslerp_022_advantage": {
+      "Conclude (Tail Closing)": -0.4782,
+      "Math Symbols (Digits / Ops)": -0.0411,
+      "Framing Text (Low-H Style)": -0.0517,
+      "Pseudo-Reflect (Wait / Altern.)": 0.2888
+    },
+    "token_role_counts": {
+      "Conclude (Tail Closing)": 2101,
+      "Math Symbols (Digits / Ops)": 301823,
+      "Framing Text (Low-H Style)": 462801,
+      "Pseudo-Reflect (Wait / Altern.)": 179
+    }
+  },
+  "fig4_closing_selectivity": {
+    "files": [
+      "/data/8T/xgr/zyj/steer_opd/scripts/analysis/figures/motivation_DAPO/fig4_closing_selectivity.png",
+      "/data/8T/xgr/zyj/steer_opd/scripts/analysis/figures/motivation_DAPO/fig4_closing_selectivity.pdf"
+    ],
+    "normal_eos_trajectories": 433,
+    "correct_count": 234,
+    "wrong_count": 199,
+    "theref_so_selectivity_ratio": {
+      "V4-1b (L35 open)": 2.43,
+      "Dual-SV (L35 + $v_{\\mathrm{term}}$)": 10.13,
+      "Dual-SV (L31+35 + $v_{\\mathrm{term}}$)": 8.45
+    },
+    "inverted_tail32_hih_gap_reduction_pct": 39.64,
+    "stats_by_condition": {
+      "Vanilla": {
+        "p_thf": -1.2077,
+        "n_thf": -0.4878,
+        "p_l32h": -0.7189,
+        "n_l32h": -0.5112,
+        "p_eos": -0.0215,
+        "n_eos": -0.0381,
+        "wait_all": 0.2813,
+        "wait_pos": 0.5014,
+        "wait_neg": 0.2315
+      },
+      "V4-1b (L35 open)": {
+        "p_thf": -1.1734,
+        "n_thf": -0.4737,
+        "p_l32h": -0.6979,
+        "n_l32h": -0.4967,
+        "p_eos": -0.0231,
+        "n_eos": -0.0405,
+        "wait_all": 0.2857,
+        "wait_pos": 0.5028,
+        "wait_neg": 0.2366
+      },
+      "Dual-SV (L35 + $v_{\\mathrm{term}}$)": {
+        "p_thf": -1.0818,
+        "n_thf": -0.4754,
+        "p_l32h": -0.5642,
+        "n_l32h": -0.4094,
+        "p_eos": -0.0025,
+        "n_eos": -0.0172,
+        "wait_all": 0.2845,
+        "wait_pos": 0.5029,
+        "wait_neg": 0.2351
+      },
+      "Dual-SV (L31+35 + $v_{\\mathrm{term}}$)": {
+        "p_thf": -1.1182,
+        "n_thf": -0.4772,
+        "p_l32h": -0.5094,
+        "n_l32h": -0.3841,
+        "p_eos": 0.0032,
+        "n_eos": -0.0119,
+        "wait_all": 0.2989,
+        "wait_pos": 0.5112,
+        "wait_neg": 0.2509
+      }
+    }
+  }
+}

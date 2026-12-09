@@ -1,0 +1,175 @@
+{
+  "schema": "dapo_canonical_id_splits_v1",
+  "ordering": "ascending_by_dapo_sha256_id_after_dual_tokenizer_prompt_le_1024",
+  "source_campaign": "outputs/step_1_rollout/dapo_teacher_16k_pp2_188_seed42",
+  "source_questions_sha256": "8cd3781e81e2f428a3c0d28490d6ce8e7bcfce917af40b4c04d3fc68d5d7bcdd",
+  "decontaminated_unique_questions": 16508,
+  "max_prompt_tokens": 1024,
+  "excluded_long_prompts": [
+    {
+      "id": "dapo-58273ce741746adca6170a7c",
+      "student_prompt_tokens": 989,
+      "teacher_prompt_tokens": 1040
+    },
+    {
+      "id": "dapo-260d6de2a882ce51f485e157",
+      "student_prompt_tokens": 1515,
+      "teacher_prompt_tokens": 1516
+    },
+    {
+      "id": "dapo-b2c58061575f40d29ac0d712",
+      "student_prompt_tokens": 1240,
+      "teacher_prompt_tokens": 1240
+    },
+    {
+      "id": "dapo-e8a448e69f307871b0b5fa8a",
+      "student_prompt_tokens": 1396,
+      "teacher_prompt_tokens": 1448
+    },
+    {
+      "id": "dapo-6c88832470fee0b784a039f1",
+      "student_prompt_tokens": 1114,
+      "teacher_prompt_tokens": 1152
+    },
+    {
+      "id": "dapo-9a60d55d45b25032beb9e881",
+      "student_prompt_tokens": 1071,
+      "teacher_prompt_tokens": 1122
+    },
+    {
+      "id": "dapo-41cdc8c70e038a980270a53d",
+      "student_prompt_tokens": 1197,
+      "teacher_prompt_tokens": 1197
+    },
+    {
+      "id": "dapo-875a3fab58d4c6e5e247aa48",
+      "student_prompt_tokens": 1062,
+      "teacher_prompt_tokens": 1111
+    },
+    {
+      "id": "dapo-c73b0a4e4b08b48c19adda8c",
+      "student_prompt_tokens": 1319,
+      "teacher_prompt_tokens": 1319
+    }
+  ],
+  "prompt_valid_questions": 16499,
+  "overflow_unassigned_16384_end": {
+    "range": [
+      16384,
+      16499
+    ],
+    "count": 115,
+    "ids_sha256": "8f149928de554f362a4a1ba3b331555b956df4dea9c334703a73416887a94ce0"
+  },
+  "splits": {
+    "probe_1024": {
+      "range": [
+        0,
+        1024
+      ],
+      "path": "data/opd/dapo_probe_n1024_v1",
+      "questions": 1024,
+      "questions_sha256": "f4a35284e3c403e9d539502226b545428a1ceeabbf37100bab5123dc5e697018",
+      "stats": {
+        "count": 1024,
+        "teacher_normal_stop": 992,
+        "teacher_normal_stop_rate": 0.96875,
+        "teacher_correct": 911,
+        "teacher_correct_and_stop": 892,
+        "teacher_correct_and_stop_rate": 0.871094,
+        "teacher_repeated": 31,
+        "teacher_repeated_rate": 0.030273,
+        "teacher_length": 1,
+        "teacher_mean_tokens": 4523.01
+      },
+      "teacher_passing_cache": "outputs/step_6_summary/dapo_v1/probe_candidates/teacher_passing_from_probe1024.json"
+    },
+    "diag_1024": {
+      "range": [
+        1024,
+        2048
+      ],
+      "path": "data/opd/dapo_diag_n1024_v1",
+      "questions": 1024,
+      "questions_sha256": "6c2339d9e0bc254597a39331e4e5c79708a3e9974a0509d8f26ae61ee87a821d",
+      "stats": {
+        "count": 1024,
+        "teacher_normal_stop": 989,
+        "teacher_normal_stop_rate": 0.96582,
+        "teacher_correct": 906,
+        "teacher_correct_and_stop": 891,
+        "teacher_correct_and_stop_rate": 0.870117,
+        "teacher_repeated": 33,
+        "teacher_repeated_rate": 0.032227,
+        "teacher_length": 2,
+        "teacher_mean_tokens": 4550.14
+      }
+    },
+    "train_1024": {
+      "range": [
+        2048,
+        3072
+      ],
+      "path": "data/opd/dapo_n1024_all_train_v1",
+      "questions": 1024,
+      "questions_sha256": "4a59830caa781e10fcb5c1996840726674e474a32834f85f68cde178a4250678",
+      "train_ids_sha256": "4ec648a594ed60f6d64949e825dce620d4cdb40c7662f9ec6e44bd77bfe9d620",
+      "stats": {
+        "count": 1024,
+        "teacher_normal_stop": 988,
+        "teacher_normal_stop_rate": 0.964844,
+        "teacher_correct": 897,
+        "teacher_correct_and_stop": 874,
+        "teacher_correct_and_stop_rate": 0.853516,
+        "teacher_repeated": 33,
+        "teacher_repeated_rate": 0.032227,
+        "teacher_length": 3,
+        "teacher_mean_tokens": 4712.9
+      }
+    },
+    "train_4096": {
+      "range": [
+        2048,
+        6144
+      ],
+      "path": "data/opd/dapo_n4096_all_train_v1",
+      "questions": 4096,
+      "questions_sha256": "434b7414bcdd92b45930e35175a6a61efe59bb45803d1f26fea03779306de21d",
+      "train_ids_sha256": "68ea722137e61faaddc8856ee9fe55147c949116e9a46c610ea631d1ef599ec8",
+      "stats": {
+        "count": 4096,
+        "teacher_normal_stop": 3959,
+        "teacher_normal_stop_rate": 0.966553,
+        "teacher_correct": 3600,
+        "teacher_correct_and_stop": 3527,
+        "teacher_correct_and_stop_rate": 0.861084,
+        "teacher_repeated": 128,
+        "teacher_repeated_rate": 0.03125,
+        "teacher_length": 9,
+        "teacher_mean_tokens": 4691.7
+      }
+    },
+    "train_14336": {
+      "range": [
+        2048,
+        16384
+      ],
+      "path": "data/opd/dapo_n14336_all_train_v1",
+      "questions": 14336,
+      "questions_sha256": "8e1ef16815b7cefec6dd997d36e8ae1bdb9bc02e39d8f4ed578b88eb318f5582",
+      "train_ids_sha256": "8a7a350829484938a7706cb7849f8041a12e0c2b2a15f6309ee20d3498571d47",
+      "stats": {
+        "count": 14336,
+        "teacher_normal_stop": 13844,
+        "teacher_normal_stop_rate": 0.965681,
+        "teacher_correct": 12647,
+        "teacher_correct_and_stop": 12394,
+        "teacher_correct_and_stop_rate": 0.864537,
+        "teacher_repeated": 457,
+        "teacher_repeated_rate": 0.031878,
+        "teacher_length": 35,
+        "teacher_mean_tokens": 4663.67
+      }
+    }
+  }
+}

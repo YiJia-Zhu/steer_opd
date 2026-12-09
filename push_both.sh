@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export GIT_PAGER=cat
 
 publication_mode="${1:---push}"
 case "$publication_mode" in
@@ -124,19 +125,18 @@ for path in paths:
     blocked = path.is_symlink() or blocked_suffix or path.name.startswith('.env')
     if blocked or credential_pattern.search(path.read_bytes()):
         raise SystemExit(f'公开版含需要审查的文件 {path.relative_to(root)}')
-print(f'公开版预览 {len(paths)} 个文件')
+print(f'公开版文件检查通过，共 {len(paths)} 个文件')
 PY
 
 if git -C "$runner_checkout" diff --cached --quiet; then
     printf '%s\n' '公开版文件无变更。'
-else
+elif [[ "$publication_mode" == --check ]]; then
     git -C "$runner_checkout" diff --cached --name-status --no-renames
-    if [[ "$publication_mode" == --push ]]; then
-        git -C "$runner_checkout" \
-            -c user.name="$(git config user.name)" \
-            -c user.email="$(git config user.email)" \
-            commit -m 'Update runner'
-    fi
+else
+    git -C "$runner_checkout" \
+        -c user.name="$(git config user.name)" \
+        -c user.email="$(git config user.email)" \
+        commit --quiet -m 'Update runner'
 fi
 
 if [[ "$publication_mode" == --push ]]; then

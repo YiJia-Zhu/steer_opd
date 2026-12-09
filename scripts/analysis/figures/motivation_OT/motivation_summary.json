@@ -1,0 +1,99 @@
+{
+  "output_dir": "/data/8T/xgr/zyj/steer_opd/scripts/analysis/figures/motivation",
+  "figures": {
+    "fig1_trajectory_mismatch": {
+      "files": [
+        "/data/8T/xgr/zyj/steer_opd/scripts/analysis/figures/motivation/fig1_trajectory_mismatch.png",
+        "/data/8T/xgr/zyj/steer_opd/scripts/analysis/figures/motivation/fig1_trajectory_mismatch.pdf"
+      ],
+      "trajectory_index": 463,
+      "question_id": "ot3m-049405",
+      "start_offset": 6,
+      "window_tokens": 260,
+      "moving_average_window": 9,
+      "rho_vanilla": 0.4551051256621606,
+      "rho_v4_1b": 0.5206653255147529,
+      "low_entropy_mae_vanilla": 0.43545953143784644,
+      "low_entropy_mae_v4_1b_slerp005": 0.38941991450151525,
+      "low_entropy_mae_deficitslerp_020": 0.3327297335015731
+    },
+    "fig2_representation_orthogonality": {
+      "files": [
+        "/data/8T/xgr/zyj/steer_opd/scripts/analysis/figures/motivation/fig2_representation_orthogonality.png",
+        "/data/8T/xgr/zyj/steer_opd/scripts/analysis/figures/motivation/fig2_representation_orthogonality.pdf"
+      ],
+      "l35_cos_style_vs_correctness": 0.005342509597539902,
+      "l35_angle_degrees": 89.6938952918801,
+      "l35_d_prime": 11.15827465057373,
+      "layers": [
+        31,
+        33,
+        35,
+        36,
+        37,
+        38,
+        39
+      ],
+      "scale_degradation_cosine": {
+        "31": 0.2370157390832901,
+        "33": 0.25004255771636963,
+        "35": 0.30358317494392395,
+        "36": 0.28025081753730774,
+        "37": 0.3033667206764221,
+        "38": 0.40531209111213684,
+        "39": 0.795626163482666
+      },
+      "pure_cross_family_retention": {
+        "31": 0.9715057611465454,
+        "33": 0.9682347774505615,
+        "35": 0.9528049230575562,
+        "36": 0.9599268436431885,
+        "37": 0.9528738260269165,
+        "38": 0.9141782522201538,
+        "39": 0.6057879328727722
+      }
+    },
+    "fig3_dual_symptoms_and_collapse": {
+      "files": [
+        "/data/8T/xgr/zyj/steer_opd/scripts/analysis/figures/motivation/fig3_dual_symptoms_and_collapse.png",
+        "/data/8T/xgr/zyj/steer_opd/scripts/analysis/figures/motivation/fig3_dual_symptoms_and_collapse.pdf"
+      ],
+      "decile_gap_reduction_pct_deficit_slerp": [
+        63.281,
+        31.365,
+        19.4,
+        16.729,
+        14.844,
+        15.694,
+        12.567,
+        10.345,
+        7.641,
+        5.004
+      ],
+      "decile_gap_reduction_pct_v4_1b": [
+        20.186,
+        11.502,
+        5.546,
+        5.034,
+        4.529,
+        6.238,
+        6.012,
+        6.036,
+        2.22,
+        1.516
+      ],
+      "token_role_mean_unsteered_advantage": {
+        "Conclude (\\boxed / Therefore)": -1.2387,
+        "Math Symbols (Digits / Ops)": -0.0339,
+        "Framing Text (Low-H Style)": -0.0509,
+        "Pseudo-Reflect (Wait / Altern.)": 0.2707
+      },
+      "token_role_counts": {
+        "Conclude (\\boxed / Therefore)": 145,
+        "Math Symbols (Digits / Ops)": 423701,
+        "Framing Text (Low-H Style)": 633640,
+        "Pseudo-Reflect (Wait / Altern.)": 460
+      }
+    }
+  }
+}

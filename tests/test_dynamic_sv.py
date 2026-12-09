@@ -120,6 +120,18 @@ def test_directions_average_teacher_space_differences_per_question(dynamic_src):
     torch.testing.assert_close(result[29], torch.tensor([1., 0.]))
     result, _ = dynamic.direction_from_batch(paired, operator='additive', **kwargs)
     torch.testing.assert_close(result[29], torch.tensor([.3, 0.]))
+    result_def, _ = dynamic.direction_from_batch(paired, operator='deficit_slerp', **kwargs)
+    mu_t_b, mu_s_b = result_def[29]
+    torch.testing.assert_close(mu_t_b, torch.tensor([2., 6.]))
+    torch.testing.assert_close(mu_s_b, torch.tensor([5., 6.]))
+    probe_def, ema_def, _ = dynamic.direction_from_probe(
+        {'q1': torch.tensor([5., 6.]), 'q2': torch.tensor([5., 6.])},
+        {'q1': torch.tensor([1., 6.]), 'q2': torch.tensor([3., 6.])},
+        layer=35, operator='deficit_slerp', alpha=0.08,
+    )
+    torch.testing.assert_close(probe_def[35][0], torch.tensor([2., 6.]))
+    torch.testing.assert_close(probe_def[35][1], torch.tensor([5., 6.]))
+    torch.testing.assert_close(probe_def[35][1] - probe_def[35][0], ema_def)
 
 
 def test_static_answer_pooling_reads_both_sets_in_one_teacher_call(dynamic_src, monkeypatch):
@@ -567,6 +579,346 @@ def test_student_side_sv_baseline_offloading(dynamic_src):
         plan, s_k, t_raw, student_anchor_logps=s0_raw, steered_student_logps=s0_steered,
     )
     torch.testing.assert_close(out.advantages, torch.tensor([-0.2, 0.8]))
+
+
+def test_v5_frozen_crossfamily_bicomp_and_style_anchor(dynamic_src, tmp_path):
+    from steer_opd.resumable_core import digest
+    dynamic = module(dynamic_src, 'dynamic_sv')
+    losses = module(dynamic_src, 'losses')
+    vplan = module(dynamic_src, 'verl_plan')
+
+    # 1. Discourse-boundary gate: triggers within 2 BPE tokens after '\n' or '.', never on EOS
+    raw_t = {
+        10: b'Let',      # idx 0 (start of answer -> prev1=b'\n') -> True
+        11: b' x',       # idx 1 (prev1=b'Let', prev2=b'') -> False
+        12: b' = 5.',    # idx 2 (period inside token 12, prev1=b' x') -> False
+        13: b' Wait',    # idx 3 (prev1 has '.') -> True!
+        14: b'\n\n',     # idx 4 (prev1=b' Wait') -> False
+        15: b'Therefore',# idx 5 (prev1 has '\n') -> True!
+        16: b',',        # idx 6 (prev2 has '\n') -> True!
+        17: b' x=5',     # idx 7 (prev1=',', prev2='Therefore') -> False!
+        99: b'<|im_end|>',# idx 8 (EOS) -> False!
+    }
+    t_ids = [10, 11, 12, 13, 14, 15, 16, 17, 99]
+    bnd = dynamic.build_discourse_boundary_teacher_gates(t_ids, {99}, raw_t)
+    assert bnd == [True, False, False, True, False, True, True, False, False]
+    # Late newline-only gate (bicomp_spta_late): ignores idx < min_position, ignores '.', ignores prev2='\n'
+    bnd_late = dynamic.build_discourse_boundary_teacher_gates(t_ids, {99}, raw_t, min_position=4, newline_only=True)
+    assert bnd_late == [False, False, False, False, False, True, False, False, False]
+
+    # 2. Frozen Clean-64 bank loader & BiComp vector materialization (Slerp & DeficitSlerp & SPTA-Late)
+    bank_rel = 'outputs/step_6_summary/p0_v2/s0_v2/pools/v5_crossfamily_sv/bank.pt'
+    bank_by_l, sha = dynamic.load_frozen_crossfamily_bank(bank_rel, layers=[35])
+    assert 35 in bank_by_l and len(sha) == 64
+    # Orthogonalization check: v_disc_orth _|_ v_open
+    dot_orth = float(torch.dot(bank_by_l[35]['v_open'], bank_by_l[35]['v_disc_orth']).item())
+    assert abs(dot_orth) < 1e-5
+    c1, second, s_meta = dynamic.frozen_crossfamily_vectors(
+        bank_by_l, variant='bicomp_bnd', operator='slerp', alpha=0.05, disc_alpha=0.06,
+    )
+    assert s_meta['injected'] is True and second is not None
+    comp1_op, c2, comp2_op, c2_alpha = second
+    assert (comp1_op, comp2_op, c2_alpha) == ('slerp', 'slerp', 0.06)
+    torch.testing.assert_close(c1[35], bank_by_l[35]['v_open'])
+    torch.testing.assert_close(c2[35], bank_by_l[35]['v_disc_orth'])
+
+    c1_sl, second_sl, meta_sl = dynamic.frozen_crossfamily_vectors(
+        bank_by_l, variant='bicomp_spta_late', operator='slerp', alpha=0.05, disc_alpha=0.045,
+    )
+    assert meta_sl['variant'] == 'bicomp_spta_late' and second_sl[3] == 0.045
+    torch.testing.assert_close(c1_sl[35], bank_by_l[35]['v_spta'])
+    assert abs(float(torch.dot(c1_sl[35], second_sl[1][35]).item())) < 1e-5
+    assert abs(float(second_sl[1][35].norm().item()) - 1.0) < 1e-5
+
+    c1_def, second_def, _ = dynamic.frozen_crossfamily_vectors(
+        bank_by_l, variant='bicomp_def', operator='slerp', alpha=0.14, disc_alpha=0.12,
+    )
+    assert second_def[0] == 'deficit_slerp' and isinstance(c1_def[35], tuple) and isinstance(second_def[1][35], tuple)
+
+    # 3. Cross-family SV-gate-restricted student Step-0 anchor in distillation_loss
+    plan = {
+        'source_token_ids': [10, 11],
+        'native_response_ids': {'student': [10, 11], 'teacher': [20, 21]},
+        'alignment_mask': [True, True],
+        'units': [
+            {'byte_start': 0, 'byte_end': 2, 'ranges': {'student': [0, 1], 'teacher': [0, 1]}, 'valid': True, 'reason': None},
+            {'byte_start': 2, 'byte_end': 4, 'ranges': {'student': [1, 2], 'teacher': [1, 2]}, 'valid': True, 'reason': None},
+        ],
+    }
+    plan['alignment_id'] = digest(plan)
+    # Token 0: cross-family boundary ('Wait') where style_mask=True; S_k drifted up from S0 (-2.0 -> -1.0, drift=+1.0)
+    #   Base A = -0.8 - (-1.0) = +0.2; with style_anchor_coef=0.4 -> +0.2 - 0.4 * (+1.0) = -0.2 (suppresses Wait drift!)
+    # Token 1: high-entropy math reasoning fork where style_mask=False; S_k changed (-1.5 -> -0.5, drift=+1.0)
+    #   Base A = -0.2 - (-0.5) = +0.3; style_mask=False -> +0.3 (ZERO damping on math learning!)
+    s_k = torch.tensor([-1.0, -0.5], requires_grad=True)
+    t_steered = torch.tensor([-0.8, -0.2])
+    s0_anchor = torch.tensor([-2.0, -1.5])
+    out_anc = losses.distillation_loss(
+        plan, s_k, t_steered, student_anchor_logps=s0_anchor,
+        style_mask=[True, False], style_anchor_coef=0.4,
+    )
+    torch.testing.assert_close(out_anc.advantages, torch.tensor([-0.2, 0.3]))
+    torch.testing.assert_close(out_anc.student_displacement, torch.tensor([1.0, 0.0]))
+
+    # 4. End-to-end run_opd.py --check on V5 BiComp + Cosine LR + Style-Anchor + SPTA-Late configs (including Hydra compose_verl)
+    for cfg_rel, expect_cosine, expect_variant, expect_disc_a, expect_anchor, expect_maskrep in (
+        ('configs/opd/v5_quick_bicomp_l35_open005_disc006_lowent80.json', False, 'bicomp_bnd', 0.06, False, False),
+        ('configs/opd/v5_quick_scale4_cos75e7_bicomp_anchor035.json', True, 'bicomp_bnd', 0.06, True, True),
+        ('configs/opd/v5_2_quick_scale4_cos75e7_bicomp_spta_late_l35.json', True, 'bicomp_spta_late', 0.045, False, True),
+    ):
+        output = subprocess.check_output(
+            [sys.executable, 'scripts/run_opd.py', cfg_rel, '--check'],
+            cwd=ROOT, text=True,
+            env={**os.environ, 'CUDA_VISIBLE_DEVICES': '', 'PYTHONPATH': f"{ROOT / 'src'}:{ROOT / 'scripts'}"},
+        )
+        payload = json.JSONDecoder().raw_decode(output[output.index('{\n  "plan"'):])[0]
+        built_plan, ov = payload['plan'], payload['verl_overrides']
+        assert built_plan['sv_protocol'] == dynamic.FROZEN_CF_PROTOCOL
+        assert built_plan['phase_order'] == [
+            'student_rollout', 'frozen_clean64_bank_lookup', 'dynamic_sv_teacher_scoring', 'student_update'
+        ]
+        assert built_plan['sv_frozen_bank']['variant'] == expect_variant
+        assert built_plan['sv_frozen_bank']['disc_alpha'] == expect_disc_a
+        assert built_plan['settings']['mask_repetitive_suffix'] is expect_maskrep
+        if expect_cosine:
+            assert ov['actor_rollout_ref.actor.optim.lr_scheduler_type'] == 'cosine'
+            assert ov['actor_rollout_ref.actor.optim.total_training_steps'] == 4
+            assert ov['actor_rollout_ref.actor.optim.min_lr_ratio'] == 0.1
+        else:
+            assert ov['actor_rollout_ref.actor.optim.lr_scheduler_type'] == 'constant'
+        if expect_anchor:
+            assert built_plan['sv_style_anchor'] == {'coef': 0.35}
+        else:
+            assert 'sv_style_anchor' not in built_plan
+
+    # 5. Repetitive suffix masking: preserves clean math prefix and normal EOS, masks all periodic tail copies
+    eos_ids = {99}
+    # Normal EOS even with repeated numbers inside answer -> keep full length
+    assert dynamic.repetitive_suffix_keep_length([1, 2, 2, 2, 2, 2, 2, 2, 2, 99], eos_ids, sampled_stop_id=99) == 10
+    # Non-EOS truncated without 8x suffix repeat -> keep full length
+    assert dynamic.repetitive_suffix_keep_length([1, 2, 3, 4, 5, 6], eos_ids, sampled_stop_id=None) == 6
+    # Non-EOS with clean prefix [10, 20, 30] + 10 repeats of [7, 8] -> keep=3 (all 20 repeated suffix tokens masked!)
+    looped = [10, 20, 30] + [7, 8] * 10
+    assert dynamic.repetitive_suffix_keep_length(looped, eos_ids, sampled_stop_id=None) == 3
+    resp_mask = torch.ones((2, 25), dtype=torch.long)
+    rows_rep = [
+        {'token_ids': [10, 20, 99], 'sampled_stop_id': 99},
+        {'token_ids': looped, 'sampled_stop_id': None},
+    ]
+    t_masks, rep_stats = dynamic.build_repetitive_suffix_masks(resp_mask, rows_rep, eos_ids)
+    assert rep_stats['masked_trajectories'] == 1 and rep_stats['masked_tokens'] == 20
+    assert t_masks[0, :3].all()
+    assert t_masks[1, :3].all() and not t_masks[1, 3:23].any()
+
+
+def test_v5_3_kv_steered_sv_tangent_and_peaked_multilayer(dynamic_src):
+    from steer_opd.resumable_core import digest
+    dynamic = module(dynamic_src, 'dynamic_sv')
+    losses = module(dynamic_src, 'losses')
+
+    # 5 aligned 1:1 spans testing every branch of KV-steered SV-tangent calibration:
+    # Span 0 (Low-H_S style phrase): S=-0.10, T_raw=-0.50 (A_raw=-0.40), T_steer=-0.40 (A_steer=-0.30, dSV=+0.10)
+    #   gamma=2.5 -> 1+gamma=3.5 -> -1 * max(0, 0.40 - 3.5*0.10) = -0.05 (87.5% cross-family style penalty offloaded!)
+    # Span 1 (Low-H_S tiny style gap crossed zero): S=-0.10, T_raw=-0.14 (A_raw=-0.04), T_steer=-0.08 (A_steer=+0.02, dSV=+0.06)
+    #   Zero-crossing clamp -> 0.0 (never overshoots across zero to +0.02!)
+    # Span 2 (Low-H_S severe math error '2+3=6'): S=-0.10, T_raw=-5.30 (A_raw=-5.20), T_steer=-4.60 (A_steer=-4.50 < -2.0)
+    #   Severe error floor -> -4.50 preserved 100%!
+    # Span 3 (Low-H_S late concluding phrase where opening SV pushed further negative):
+    #   S=-0.20, T_raw=-1.10 (A_raw=-0.90), T_steer=-1.25 (A_steer=-1.05, dSV=-0.15, relief=-0.15 <= 0)
+    #   One-sided alignment guard -> reverts to A_raw = -0.90!
+    # Span 4 (High-H_S reasoning fork / EOS, style_mask=False):
+    #   S=-1.20, T_raw=-0.60, T_steer=-0.30 (A_steer=+0.90)
+    #   Outside style_mask -> keeps 100% KV-steered A_steer = +0.90!
+    plan = {
+        'source_token_ids': [10, 11, 12, 13, 14],
+        'native_response_ids': {'student': [10, 11, 12, 13, 14], 'teacher': [20, 21, 22, 23, 24]},
+        'alignment_mask': [True, True, True, True, True],
+        'units': [
+            {'byte_start': i, 'byte_end': i + 1, 'ranges': {'student': [i, i + 1], 'teacher': [i, i + 1]}, 'valid': True, 'reason': None}
+            for i in range(5)
+        ],
+    }
+    plan['alignment_id'] = digest(plan)
+    s_lp = torch.tensor([-0.10, -0.10, -0.10, -0.20, -1.20], requires_grad=True)
+    t_steered = torch.tensor([-0.40, -0.08, -4.60, -1.25, -0.30])
+    t_raw = torch.tensor([-0.50, -0.14, -5.30, -1.10, -0.60])
+    s_mask = [True, True, True, True, False]
+
+    out = losses.distillation_loss(
+        plan, s_lp, t_steered, raw_teacher_logps=t_raw,
+        style_mask=s_mask, tangent_gamma=2.5, tangent_err_floor=2.0,
+    )
+    torch.testing.assert_close(out.advantages, torch.tensor([-0.05, 0.0, -4.50, -0.90, 0.90]), atol=1e-6, rtol=1e-6)
+
+    # End-to-end run_opd.py --check on V5-3 (L35 + SV-Tangent) and V5-4 (Peaked Full-Attn [31,35] + SV-Tangent)
+    for cfg_rel, expect_layers, expect_alphas in (
+        ('configs/opd/v5_3_quick_scale4_cos60e7_probe64_pref512_l35_lowent80_tangent25_maskrep.json', None, None),
+        ('configs/opd/v5_4_quick_scale4_cos60e7_probe64_pref512_fullattn31_35_peaked_lowent80_tangent25_maskrep.json', [31, 35], [0.015, 0.045]),
+    ):
+        output = subprocess.check_output(
+            [sys.executable, 'scripts/run_opd.py', cfg_rel, '--check'],
+            cwd=ROOT, text=True,
+            env={**os.environ, 'CUDA_VISIBLE_DEVICES': '', 'PYTHONPATH': f"{ROOT / 'src'}:{ROOT / 'scripts'}"},
+        )
+        payload = json.JSONDecoder().raw_decode(output[output.index('{\n  "plan"'):])[0]
+        built_plan, ov = payload['plan'], payload['verl_overrides']
+        assert built_plan['sv_protocol'] == dynamic.PROBE_PROTOCOL
+        assert built_plan['sv_probe']['prefix_tokens'] == 512
+        assert built_plan['sv_probe']['tangent_gamma'] == 2.5
+        assert built_plan['sv_probe']['tangent_err_floor'] == 2.0
+        assert built_plan['settings']['mask_repetitive_suffix'] is True
+        assert ov['actor_rollout_ref.actor.optim.lr_scheduler_type'] == 'cosine'
+        assert ov['actor_rollout_ref.actor.optim.min_lr_ratio'] == 0.48
+        if expect_layers is not None:
+            assert built_plan['sv_probe']['layers'] == expect_layers
+            assert built_plan['sv_probe']['layer_alphas'] == expect_alphas
+
+    # V5-4 Equal-Depth Online+Late-Newline Phase-Decoupled BiComp check
+    eq_bank_rel = 'outputs/step_6_summary/p0_v2/s0_v2/pools/v5_eqdepth_crossfamily_sv/bank_eqdepth.pt'
+    disc_by_l, eq_sha = dynamic.load_eqdepth_disc_directions(eq_bank_rel, layers=[31, 35])
+    assert set(disc_by_l) == {31, 35} and len(eq_sha) == 64
+    fake_open = {35: torch.randn_like(disc_by_l[35])}
+    fake_open[35] = fake_open[35] / fake_open[35].norm()
+    orth_d = dynamic.orthogonalize_disc_directions({35: disc_by_l[35]}, fake_open)
+    assert abs(float(torch.dot(orth_d[35], fake_open[35]).item())) < 1e-5
+    assert abs(float(orth_d[35].norm().item()) - 1.0) < 1e-5
+
+    out_v54 = subprocess.check_output(
+        [sys.executable, 'scripts/run_opd.py',
+         'configs/opd/v5_4_quick_scale4_cos60e7_probe64_eqbi1536_l35_005_005_maskrep.json', '--check'],
+        cwd=ROOT, text=True,
+        env={**os.environ, 'CUDA_VISIBLE_DEVICES': '', 'PYTHONPATH': f"{ROOT / 'src'}:{ROOT / 'scripts'}"},
+    )
+    p54 = json.JSONDecoder().raw_decode(out_v54[out_v54.index('{\n  "plan"'):])[0]['plan']
+    assert p54['sv_probe']['apply_prefix_tokens'] == 1536
+    assert p54['sv_probe']['eqdepth_disc_bank'] == eq_bank_rel
+    assert p54['sv_probe']['disc_alpha'] == 0.05
+    assert p54['sv_probe']['disc_min_position'] == 1536
+    assert p54['settings']['mask_repetitive_suffix'] is True
+
+    # V5-6 Short-stutter periodic loop suffix detection (strictly w <= 64, >=8x) & loop-depoisoned Low-H_S gate test
+    eos_ids = {99}
+    clean_pref = list(range(100, 120))
+    short_stutter = list(range(200, 212))  # w=12 (<=64), 8 repeats
+    long_block = list(range(500, 800))     # w=300 (>64), kept unmasked to preserve reverse-KL negative loop brake!
+    assert dynamic.repetitive_suffix_keep_length(clean_pref + short_stutter * 8, eos_ids) == len(clean_pref)
+    assert dynamic.repetitive_suffix_keep_length(clean_pref + long_block * 2, eos_ids) == len(clean_pref) + 600
+    assert dynamic.repetitive_suffix_keep_length(clean_pref + short_stutter * 8 + [99], eos_ids, sampled_stop_id=99) == 117
+
+    # Verify Low-H_S quantile de-poisoning on a 5-span genuine prefix + 15-span zero-entropy copy-loop tail:
+    # Genuine prefix entropies: [0.10, 0.20, 0.30, 0.40, 1.50] -> q=0.80 steers 4/5 genuine spans ([T, T, T, T, F])
+    # With 15 zero-entropy loop spans appended and NO max_student_pos, q=0.80 across 20 spans drops to ~0.12 (only 1/5 steered!)
+    # With max_student_pos=5, exact 4/5 genuine spans are steered and all 15 loop spans remain False!
+    loop_align = {
+        'source_token_ids': list(range(20)),
+        'native_response_ids': {'student': list(range(20)), 'teacher': list(range(20))},
+        'units': [
+            {'valid': True, 'ranges': {'student': [i, i + 1], 'teacher': [i, i + 1]}}
+            for i in range(20)
+        ],
+    }
+    h16_looped = [0.10, 0.20, 0.30, 0.40, 1.50] + [0.0] * 15
+    poisoned_g = dynamic.build_low_entropy_teacher_gates(loop_align, h16_looped, eos_ids, quantile=0.80)
+    assert sum(poisoned_g[:5]) == 1  # Starved without max_student_pos!
+    clean_g = dynamic.build_low_entropy_teacher_gates(
+        loop_align, h16_looped, eos_ids, quantile=0.80, max_student_pos=5
+    )
+    assert clean_g[:5] == [True, True, True, True, False]
+    assert clean_g[5:] == [False] * 15
+
+
+def test_v5_7_online_equal_depth_openclose_2d_pools(dynamic_src, monkeypatch, tmp_path):
+    dynamic = module(dynamic_src, 'dynamic_sv')
+
+    # 1. Create synthetic 2D [L_T, H=2] teacher token_states.pt (q1 disjoint L_S=10, L_T=14; q2 overlapping L_S=5, L_T=4)
+    t_q1 = torch.arange(28, dtype=torch.float32).reshape(14, 2).to(torch.bfloat16)
+    t_q2 = (torch.arange(8, dtype=torch.float32).reshape(4, 2) + 100.0).to(torch.bfloat16)
+    pool_file = tmp_path / 'token_states.pt'
+    torch.save({
+        'q1': {35: t_q1},
+        'q2': {35: t_q2},
+    }, pool_file)
+    pools_by_l, sha = dynamic.load_probe_teacher_pools_multi(pool_file, layers=[35])
+    assert dynamic.is_sequence_probe_pools(pools_by_l) is True
+    assert pools_by_l[35]['q1'].shape == (14, 2) and pools_by_l[35]['q2'].shape == (4, 2)
+
+    # 2. Stub prompt_text, encode_answer, and easysteer capture to verify exact k_eq = min(L_S, L_T) Open+Close50 slices
+    monkeypatch.setattr(dynamic, 'prompt_text', lambda tok, q, enable_thinking=False: f'P:{q}')
+    fake_toks = {
+        'A1': list(range(10, 20)),   # L_S=10 vs L_T=14 -> k_eq=10; prefix_tokens=4, close_tokens=3 -> [0..4) U [7..10)
+        'A2': list(range(50, 55)),   # L_S=5  vs L_T=4  -> k_eq=4;  prefix_tokens=4, close_tokens=3 -> [0..4) U [1..4) (overlapping!)
+    }
+
+    def fake_encode(tok, prompt, text, max_ctx):
+        p_ids = [1, 2]
+        r_ids = fake_toks[text]
+        return {'prompt_ids': p_ids, 'response_ids': r_ids, 'input_ids': p_ids + r_ids}
+
+    monkeypatch.setattr(dynamic, 'encode_answer', fake_encode)
+
+    def fake_capture(engine, reqs, *, layers, per_prompt_selects, **kwargs):
+        outs = []
+        samples = []
+        for req, sel in zip(reqs, per_prompt_selects, strict=True):
+            ptoks = list(req['prompt_token_ids'])
+            pos = list(sel.prompt_positions)
+            outs.append(NS(prompt_token_ids=ptoks))
+            # Student hidden state at absolute position p is [10*p, 10*p + 1]
+            st = torch.tensor([[10.0 * p, 10.0 * p + 1.0] for p in pos], dtype=torch.bfloat16)
+            samples.append((pos, [ptoks[p] for p in pos], {35: st}))
+
+        class Res:
+            layer_ids = list(layers)
+            outputs = outs
+            def sample_positions(self, i): return samples[i][0]
+            def sample_token_ids(self, i): return samples[i][1]
+            def sample(self, i): return samples[i][2]
+        return Res()
+
+    class FakeSelectSpec:
+        def __init__(self, prompt_positions):
+            self.prompt_positions = list(prompt_positions)
+
+    fake_module(monkeypatch, 'easysteer.capture', capture=fake_capture)
+    fake_module(monkeypatch, 'vllm.capture', SelectSpec=FakeSelectSpec)
+    fake_engine = NS(llm_engine=NS(vllm_config=NS(scheduler_config=NS(max_num_batched_tokens=16384))))
+    records = [
+        {'question_id': 'q1', 'question': 'Q1', 'text': 'A1'},
+        {'question_id': 'q2', 'question': 'Q2', 'text': 'A2'},
+    ]
+    s_means, t_means = dynamic.capture_probe_student_means_multi(
+        fake_engine, None, records, layers=[35], hidden_size=2, max_context_len=1024,
+        prefix_tokens=4, teacher_pools_by_layer=pools_by_l, close_tokens=3, return_teacher_means=True,
+    )
+    # Exact ground truth for q1 (k_eq=10, prompt_len=2 -> response pos 2..11):
+    #   open offsets 0..4 (abs pos 2..5), close offsets 7..10 (abs pos 9..11)
+    s_q1_full = torch.tensor([[10.0 * (2 + j), 10.0 * (2 + j) + 1.0] for j in range(10)])
+    exp_s_q1 = 0.5 * s_q1_full[:4].mean(0) + 0.5 * s_q1_full[7:10].mean(0)
+    exp_t_q1 = 0.5 * t_q1[:4].float().mean(0) + 0.5 * t_q1[7:10].float().mean(0)
+    torch.testing.assert_close(s_means[35]['q1'], exp_s_q1)
+    torch.testing.assert_close(t_means[35]['q1'], exp_t_q1)
+
+    # Exact ground truth for q2 (L_S=5 truncated strictly to k_eq=4! open 0..4, close 1..4 overlapping):
+    s_q2_full = torch.tensor([[10.0 * (2 + j), 10.0 * (2 + j) + 1.0] for j in range(4)])
+    exp_s_q2 = 0.5 * s_q2_full[:4].mean(0) + 0.5 * s_q2_full[1:4].mean(0)
+    exp_t_q2 = 0.5 * t_q2[:4].float().mean(0) + 0.5 * t_q2[1:4].float().mean(0)
+    torch.testing.assert_close(s_means[35]['q2'], exp_s_q2)
+    torch.testing.assert_close(t_means[35]['q2'], exp_t_q2)
+
+    # End-to-end run_opd.py --check on real V5-7 config with 64-question 2D token_states.pt + style_anchor_coef=0.20
+    out_v57 = subprocess.check_output(
+        [sys.executable, 'scripts/run_opd.py',
+         'configs/opd/v5_7_quick_scale4_cos58e7_probe64_eqoc50_l35_lowent80_anc020_maskrep.json', '--check'],
+        cwd=ROOT, text=True,
+        env={**os.environ, 'CUDA_VISIBLE_DEVICES': '', 'PYTHONPATH': f"{ROOT / 'src'}:{ROOT / 'scripts'}"},
+    )
+    p57 = json.JSONDecoder().raw_decode(out_v57[out_v57.index('{\n  "plan"'):])[0]['plan']
+    assert p57['sv_probe']['teacher_pools'].endswith('v5_7_eqdepth_openclose_teacher/token_states.pt')
+    assert p57['sv_probe']['prefix_tokens'] == 512
+    assert p57['sv_style_anchor'] == {'coef': 0.2}
+    assert p57['settings']['mask_repetitive_suffix'] is True
+
+
 
 
 
