@@ -5,10 +5,22 @@ import math
 import torch
 
 
+_SLERP_OPERATORS = (
+    "slerp",
+    "deficit_slerp",
+    "unit_deficit_slerp",
+    "bridge_deficit_slerp",
+    "bridge2_deficit_slerp",
+    "spherical_vmf_proto",
+    "spherical_vmf_axis",
+    "spherical_vmf_soft_axis",
+)
+
+
 def validate_operator(operator, strength):
-    if operator not in ("additive", "slerp", "deficit_slerp"):
+    if operator not in ("additive", *_SLERP_OPERATORS):
         raise ValueError("Unknown steering operator")
-    if isinstance(strength, bool) or not math.isfinite(strength) or strength < 0 or (operator in ("slerp", "deficit_slerp") and strength > 1):
+    if isinstance(strength, bool) or not math.isfinite(strength) or strength < 0 or (operator in _SLERP_OPERATORS and strength > 1):
         raise ValueError("Slerp alpha must be in [0,1]; additive strength must be nonnegative")
 
 

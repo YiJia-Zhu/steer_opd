@@ -1,6 +1,6 @@
 diff -ruN a/src/steer_opd/training/losses.py b/src/steer_opd/training/losses.py
 --- a/src/steer_opd/training/losses.py	2026-12-07 10:55:02.932188355 +0800
-+++ b/src/steer_opd/training/losses.py	2026-12-09 03:08:01.332857107 +0800
++++ b/src/steer_opd/training/losses.py	2026-12-12 02:51:17.484398681 +0800
 @@ -123,7 +123,10 @@
  
  
@@ -82,7 +82,7 @@ diff -ruN a/src/steer_opd/training/losses.py b/src/steer_opd/training/losses.py
          if contrastive_logps is None or reference_logps is not None or student_anchor_logps is not None:
 diff -ruN a/src/steer_opd/training/overlap_monitor.py b/src/steer_opd/training/overlap_monitor.py
 --- a/src/steer_opd/training/overlap_monitor.py	2026-12-04 13:14:15.203627407 +0800
-+++ b/src/steer_opd/training/overlap_monitor.py	2026-12-09 03:03:26.247750476 +0800
++++ b/src/steer_opd/training/overlap_monitor.py	2026-12-12 02:51:17.484398681 +0800
 @@ -8,7 +8,7 @@
  
  import torch
@@ -116,7 +116,7 @@ diff -ruN a/src/steer_opd/training/overlap_monitor.py b/src/steer_opd/training/o
              'entropy_definition':'Top16 conditional entropy in nats, valid native student positions; not full-vocabulary entropy',
 diff -ruN a/src/steer_opd/training/rollout_seeds.py b/src/steer_opd/training/rollout_seeds.py
 --- a/src/steer_opd/training/rollout_seeds.py	2026-12-05 21:20:53.847289181 +0800
-+++ b/src/steer_opd/training/rollout_seeds.py	2026-12-09 03:03:26.243750445 +0800
++++ b/src/steer_opd/training/rollout_seeds.py	2026-12-12 02:51:17.485398688 +0800
 @@ -32,6 +32,15 @@
  class SeededRolloutManager:
      def __init__(self,manager,plan,*,prepare_generation=None):
@@ -163,7 +163,7 @@ diff -ruN a/src/steer_opd/training/rollout_seeds.py b/src/steer_opd/training/rol
              if actual_routes is None or not np.array_equal(actual_routes, routes):
 diff -ruN a/src/steer_opd/training/scorer_client.py b/src/steer_opd/training/scorer_client.py
 --- a/src/steer_opd/training/scorer_client.py	2026-12-07 10:55:02.993189062 +0800
-+++ b/src/steer_opd/training/scorer_client.py	2026-12-09 03:05:49.141843463 +0800
++++ b/src/steer_opd/training/scorer_client.py	2026-12-12 02:51:17.485398688 +0800
 @@ -25,7 +25,7 @@
      def __init__(self,plan):
          self.plan=plan;self.folder=ROOT/plan['output']/'scorer'
@@ -227,7 +227,7 @@ diff -ruN a/src/steer_opd/training/scorer_client.py b/src/steer_opd/training/sco
                  proof=read_json(folder/'top16.complete.json')
 diff -ruN a/src/steer_opd/training/scorer_service.py b/src/steer_opd/training/scorer_service.py
 --- a/src/steer_opd/training/scorer_service.py	2026-12-04 22:21:23.853776267 +0800
-+++ b/src/steer_opd/training/scorer_service.py	2026-12-09 12:29:47.787650434 +0800
++++ b/src/steer_opd/training/scorer_service.py	2026-12-12 02:51:17.486398695 +0800
 @@ -12,7 +12,7 @@
  
  from steer_opd.resumable_core import ROOT,atomic_json,atomic_torch,digest,read_json
@@ -237,7 +237,7 @@ diff -ruN a/src/steer_opd/training/scorer_service.py b/src/steer_opd/training/sc
  from steer_opd.training.scoring_request import SCHEMA as REQUEST_SCHEMA,read_native_request
  from steer_opd.training.retention import batch_root
  from steer_opd.training.paths import training_path
-@@ -44,8 +44,15 @@
+@@ -44,8 +44,16 @@
  def run_role(plan,folder,role):
      from transformers import AutoTokenizer
      from steer_opd.compass_alignment import ByteLevelCodec
@@ -245,7 +245,8 @@ diff -ruN a/src/steer_opd/training/scorer_service.py b/src/steer_opd/training/sc
 -    from steer_opd.static_screen import candidate_vectors
 +    from steer_opd.easysteer_static import fixed_prefix_scores,build_multi_spec,build_spec
 +    from steer_opd.training.dynamic_sv import (
-+        build_apply_gates, capture_answer_means, capture_probe_student_means_multi, direction_from_batch,
++        build_apply_gates, build_tail_eos_gates, capture_answer_means,
++        capture_probe_student_means_multi, capture_probe_student_means_open_term, direction_from_batch,
 +        direction_from_probe_multi, frozen_crossfamily_vectors, generate_references, group_rollouts,
 +        is_sequence_probe_pools, load_eqdepth_disc_directions, load_frozen_crossfamily_bank,
 +        load_orth_axes_multi, load_probe_teacher_pools_multi, load_reference_rollouts,
@@ -255,7 +256,7 @@ diff -ruN a/src/steer_opd/training/scorer_service.py b/src/steer_opd/training/sc
      from steer_opd.training.scoring import validate_assets
      from steer_opd.training.sleep_engine import create_sleep_engine,FrozenEngineResidency
      assets=validate_assets(plan)
-@@ -59,18 +66,54 @@
+@@ -59,18 +67,65 @@
      teacher_tp1 = role == 'teacher' and scorer_tp(s, role) == 1
      logs=ROOT/plan['output']/'logs'
      startup_seconds=scorer_startup_seconds(plan,role)
@@ -263,6 +264,7 @@ diff -ruN a/src/steer_opd/training/scorer_service.py b/src/steer_opd/training/sc
 +        str(s.get('sv_variant', 'open')).startswith('bicomp')
 +        or bool(s.get('sv_layer_alphas'))
 +        or bool(s.get('sv_eqdepth_disc_bank'))
++        or bool(s.get('sv_term_teacher_pools'))
 +    )
      with phase(logs,f'{role}_model_initialization',timeout_seconds=startup_seconds):
          engine=create_sleep_engine(ROOT/path,codec.support_size,max_model_len=s['score_max_model_len'],
@@ -285,10 +287,15 @@ diff -ruN a/src/steer_opd/training/scorer_service.py b/src/steer_opd/training/sc
 +                                                         local_files_only=True)
 +        reference_rows = None
 +        probe_teacher_pools = None
++        probe_term_teacher_pools = None
 +        probe_orth_axes = None
 +        probe_eqdepth_disc = None
 +        frozen_cf_bank = None
 +        ema_directions = {}
++        ema_term_directions = {}
++        inbatch_teacher_mean_cache = {}
++        inbatch_teacher_passing_qids = None
++        last_inbatch_direction = None
 +        probe_layers = [s['teacher_layer']]
 +        if cf_meta := plan.get('sv_frozen_bank'):
 +            probe_layers = list(cf_meta.get('layers') or [s['teacher_layer']])
@@ -308,8 +315,13 @@ diff -ruN a/src/steer_opd/training/scorer_service.py b/src/steer_opd/training/sc
 +                probe_eqdepth_disc, _ = load_eqdepth_disc_directions(
 +                    probe['eqdepth_disc_bank'], layers=probe_layers, expected_sha256=probe['eqdepth_disc_sha256'],
 +                )
++            if probe.get('term_teacher_pools'):
++                probe_term_teacher_pools, _ = load_probe_teacher_pools_multi(
++                    probe['term_teacher_pools'], layers=probe_layers, expected_sha256=probe['term_teacher_pools_sha256'],
++                )
 +        elif reference := plan.get('sv_reference_rollouts'):
 +            reference_rows, _, _ = load_reference_rollouts(reference['path'], expected_sha256=reference['sha256'])
++            inbatch_teacher_passing_qids = reference.get('teacher_passing_qids')
 +    student_sv_vectors = None
 +    if role == 'student_anchor' and (sv_stu := plan.get('sv_student')):
 +        student_sv_vectors, _ = load_student_sv_direction(
@@ -318,7 +330,7 @@ diff -ruN a/src/steer_opd/training/scorer_service.py b/src/steer_opd/training/sc
      with phase(logs,f'{role}_initial_sleep',idle_state=residency.idle_state):residency.sleep()
      atomic_json(folder/('ready_'+role+'.json'),{'status':'ready','state':residency.state,'pid':os.getpid(),'plan_binding':plan['binding']})
      previous=None;pending=None
-@@ -99,10 +142,169 @@
+@@ -99,12 +154,281 @@
                  if any(len(r['prompt_token_ids'])+len(r['token_ids'])+1>s['score_max_model_len'] for r in rows):
                      raise ValueError('Native scoring context exceeded; never truncate a student trajectory silently')
                  usable=[i for i,r in enumerate(rows) if r['token_ids']];active=[rows[i] for i in usable]
@@ -326,9 +338,11 @@ diff -ruN a/src/steer_opd/training/scorer_service.py b/src/steer_opd/training/sc
 -                       if role=='teacher' else False for r in active]
 +                vectors = {}
 +                vectors_by_qid = {}
++                term_vectors = {}
 +                bicomp_second = None
 +                sv_specs = None
 +                raw_tangent_specs = None
++                ht_steer_specs = None
 +                sa_sv_specs = None
 +                if role == 'teacher' and float(s.get('alpha') or 0.0) > 0.0:
 +                    if frozen_cf_bank is not None:
@@ -344,19 +358,38 @@ diff -ruN a/src/steer_opd/training/scorer_service.py b/src/steer_opd/training/sc
 +                        probe_records = probe_data['passing'] or probe_data['fallback_eos']
 +                        with phase(logs, 'dynamic_sv_teacher_read', step=step,
 +                                   probe_passing=len(probe_data['passing']), probe_used=len(probe_records)):
-+                            student_means, matched_teacher_pools = capture_probe_student_means_multi(
-+                                engine, codec.tokenizer, probe_records, layers=probe_layers,
-+                                hidden_size=hidden_size, max_context_len=s['sv_max_context_len'],
-+                                prefix_tokens=probe.get('prefix_tokens'),
-+                                teacher_pools_by_layer=probe_teacher_pools,
-+                                return_teacher_means=True,
-+                            )
++                            if probe_term_teacher_pools is not None:
++                                student_means, student_term_means = capture_probe_student_means_open_term(
++                                    engine, codec.tokenizer, probe_records, layers=probe_layers,
++                                    hidden_size=hidden_size, max_context_len=s['sv_max_context_len'],
++                                    prefix_tokens=probe.get('prefix_tokens'),
++                                    closing_tokens=int(probe.get('term_closing_tokens', 48)),
++                                    eos_ids=codec.eos,
++                                )
++                                matched_teacher_pools = probe_teacher_pools
++                            else:
++                                student_term_means = None
++                                student_means, matched_teacher_pools = capture_probe_student_means_multi(
++                                    engine, codec.tokenizer, probe_records, layers=probe_layers,
++                                    hidden_size=hidden_size, max_context_len=s['sv_max_context_len'],
++                                    prefix_tokens=probe.get('prefix_tokens'),
++                                    teacher_pools_by_layer=probe_teacher_pools,
++                                    return_teacher_means=True,
++                                )
 +                        vectors, ema_directions, summary = direction_from_probe_multi(
 +                            student_means, matched_teacher_pools, layers=probe_layers,
 +                            operator=s['operator'], alpha=s['alpha'],
 +                            prev_directions=ema_directions, ema_beta=probe['ema_beta'],
 +                            orth_axes_by_layer=probe_orth_axes,
 +                        )
++                        if probe_term_teacher_pools is not None and student_term_means is not None:
++                            term_op = str(probe.get('term_operator', 'slerp'))
++                            term_vectors, ema_term_directions, term_summary = direction_from_probe_multi(
++                                student_term_means, probe_term_teacher_pools, layers=probe_layers,
++                                operator=term_op, alpha=float(probe['term_alpha']),
++                                prev_directions=ema_term_directions, ema_beta=probe['ema_beta'],
++                            )
++                            summary['term_summary'] = term_summary
 +                        summary['equal_depth_openclose'] = bool(is_sequence_probe_pools(probe_teacher_pools))
 +                        if probe_eqdepth_disc is not None and vectors:
 +                            orth_disc = orthogonalize_disc_directions(probe_eqdepth_disc, vectors)
@@ -364,6 +397,7 @@ diff -ruN a/src/steer_opd/training/scorer_service.py b/src/steer_opd/training/sc
 +                            summary['eqdepth_disc_alpha'] = float(s['sv_disc_alpha'])
 +                        event(logs, 'dynamic_sv_direction', request_id=pending, step=step, **summary)
 +                    else:
++                        step = int(rows[0]['dynamic_sv_step'])
 +                        groups = group_rollouts(rows, batch_size=s['train_batch_size'], rollout_n=s['rollout_n'])
 +                        if reference_rows is None:
 +                            with phase(logs, 'dynamic_sv_teacher_reference', questions=len(groups)):
@@ -373,28 +407,53 @@ diff -ruN a/src/steer_opd/training/scorer_service.py b/src/steer_opd/training/sc
 +                            with phase(logs, 'dynamic_sv_teacher_reference_lookup', questions=len(groups)):
 +                                references = [reference_text(reference_rows, group[0]['question_id'], group[0]['question'])
 +                                              for group in groups]
-+                        with phase(logs, 'dynamic_sv_teacher_read', trajectories=len(rows), references=len(references)):
-+                            paired = capture_answer_means(engine, codec.tokenizer, student_tokenizer, groups, references,
-+                                                          layer=s['teacher_layer'], hidden_size=hidden_size,
-+                                                          max_context_len=s['sv_max_context_len'],
-+                                                          prefix_tokens=s.get('sv_prefix_tokens'))
++                        positive_only = bool(s.get('sv_inbatch_positive_only', True))
++                        with phase(logs, 'dynamic_sv_teacher_read', step=step, trajectories=len(rows),
++                                   references=len(references), positive_only=positive_only):
++                            paired = capture_answer_means(
++                                engine, codec.tokenizer, student_tokenizer, groups, references,
++                                layer=s['teacher_layer'], hidden_size=hidden_size,
++                                max_context_len=s['sv_max_context_len'],
++                                prefix_tokens=s.get('sv_prefix_tokens'),
++                                positive_only=positive_only,
++                                teacher_passing_qids=inbatch_teacher_passing_qids if positive_only else None,
++                                teacher_mean_cache=inbatch_teacher_mean_cache if reference_rows is not None else None,
++                            )
 +                        if s.get('sv_per_question'):
 +                            vectors_by_qid, vectors, summary = per_question_directions_from_batch(
 +                                groups, paired, layer=s['teacher_layer'],
 +                                operator=s['operator'], alpha=s['alpha'])
 +                        else:
-+                            vectors, summary = direction_from_batch(paired, layer=s['teacher_layer'],
-+                                                                    operator=s['operator'], alpha=s['alpha'])
-+                        event(logs, 'dynamic_sv_direction', request_id=pending, **summary)
++                            vectors, summary = direction_from_batch(
++                                paired, layer=s['teacher_layer'],
++                                operator=s['operator'], alpha=s['alpha'],
++                                prev_direction=last_inbatch_direction)
++                            if summary.get('usable_questions', 0) > 0 and s['teacher_layer'] in vectors:
++                                vec_val = vectors[s['teacher_layer']]
++                                if isinstance(vec_val, tuple) and len(vec_val) == 2:
++                                    last_inbatch_direction = (vec_val[0].detach().clone(), vec_val[1].detach().clone())
++                                else:
++                                    valid_diffs = [torch.stack(m[:-1]).mean(0) - m[-1] for m in paired if m is not None]
++                                    if valid_diffs:
++                                        last_inbatch_direction = torch.stack(valid_diffs).mean(0)
++                        summary['positive_only'] = positive_only
++                        if reference_rows is not None:
++                            summary['teacher_mean_cache_size'] = len(inbatch_teacher_mean_cache)
++                        event(logs, 'dynamic_sv_direction', request_id=pending, step=step, **summary)
 +                if role == 'teacher' and float(s.get('alpha') or 0.0) > 0.0:
 +                    apply_pref = s.get('sv_apply_prefix_tokens')
 +                    low_ent_q = s.get('sv_apply_low_entropy_quantile')
 +                    zeroleak_gamma = s.get('sv_zeroleak_gamma')
 +                    tangent_gamma = s.get('sv_tangent_gamma')
++                    ht_tau = s.get('sv_ht_tau')
 +                    layer_alphas = s.get('sv_layer_alphas')
 +                    sv_variant = s.get('sv_variant', 'open')
++                    apply_pos_only = bool(s.get('sv_apply_positive_only', False))
 +                    row_gates = []
 +                    for r in active:
++                        if apply_pos_only and not r.get('sv_student_positive', False):
++                            row_gates.append([False] * len(r['token_ids']))
++                            continue
 +                        if low_ent_q is not None and 'apply_gates' not in r:
 +                            raise ValueError('Missing precomputed low-entropy gates in teacher scoring request')
 +                        base_g = r.get('apply_gates')
@@ -435,6 +494,12 @@ diff -ruN a/src/steer_opd/training/scorer_service.py b/src/steer_opd/training/sc
 +                                               vectors_by_qid.get(r['question_id'], vectors),
 +                                               operator=s['operator'], alpha=s['alpha'])
 +                                    for r in active]
++                    elif ht_tau is not None and float(ht_tau) > 0.0:
++                        specs = [False for _ in active]
++                        ht_steer_specs = [build_spec(r, [True] * len(r['token_ids']),
++                                                     vectors_by_qid.get(r['question_id'], vectors),
++                                                     operator=s['operator'], alpha=s['alpha'])
++                                          for r in active]
 +                    elif bicomp_second is not None:
 +                        comp1_op, comp2_vecs, comp2_op, comp2_alpha = bicomp_second
 +                        specs = [build_multi_spec(r, [
@@ -442,6 +507,28 @@ diff -ruN a/src/steer_opd/training/scorer_service.py b/src/steer_opd/training/sc
 +                                    ('disc', g2, comp2_vecs, comp2_op, comp2_alpha),
 +                                 ])
 +                                 for r, g1, g2 in zip(active, row_gates, disc_row_gates, strict=True)]
++                    elif term_vectors:
++                        term_apply_toks = int(s.get('sv_term_apply_tokens') or 64)
++                        term_alpha = float(s['sv_term_alpha'])
++                        term_op = str(s.get('sv_term_operator') or 'slerp')
++                        specs = []
++                        term_toks_total = 0
++                        term_eos_count = 0
++                        for r, g_open in zip(active, row_gates, strict=True):
++                            is_eos, g_tail = build_tail_eos_gates(r['token_ids'], codec.eos, tail_tokens=term_apply_toks)
++                            g_body = [gb and (not gt) for gb, gt in zip(g_open, g_tail)]
++                            if is_eos:
++                                term_eos_count += 1
++                                term_toks_total += sum(g_tail)
++                            specs.append(build_multi_spec(r, [
++                                ('open', g_body, vectors, s['operator'], s['alpha']),
++                                ('term', g_tail, term_vectors, term_op, term_alpha),
++                            ]))
++                        event(logs, 'dynamic_sv_term_gate_stats', request_id=pending,
++                              term_eos_trajectories=term_eos_count, total_trajectories=len(active),
++                              term_steered_tokens=term_toks_total,
++                              term_steered_fraction=round(term_toks_total / total_toks, 6) if total_toks else 0.0,
++                              term_alpha=term_alpha, term_operator=term_op, term_apply_tokens=term_apply_toks)
 +                    elif layer_alphas:
 +                        specs = []
 +                        for r, g in zip(active, row_gates, strict=True):
@@ -489,8 +576,45 @@ diff -ruN a/src/steer_opd/training/scorer_service.py b/src/steer_opd/training/sc
 +                            event(logs, 'teacher_gdn_glitch_rescored', request_id=pending, count=rescored)
                  values=[torch.empty(0) for _ in rows]
                  for i,score in zip(usable,scores):values[i]=score['sampled_logps'].float().cpu()
++                if role == 'teacher' and ht_steer_specs is not None:
++                    with phase(logs, 'teacher_ht_steer_scoring', trajectories=len(active)):
++                        ht_steer_scores = fixed_prefix_scores(engine, active, ht_steer_specs, include_sampled=True) if active else []
++                        if ht_steer_scores:
++                            ht_rescored = 0
++                            for idx_s, sc in enumerate(ht_steer_scores):
++                                if float(sc['sampled_logps'].float().mean()) < -5.0:
++                                    ht_steer_scores[idx_s] = fixed_prefix_scores(engine, [active[idx_s]], [ht_steer_specs[idx_s]], include_sampled=True)[0]
++                                    ht_rescored += 1
++                            if ht_rescored:
++                                event(logs, 'teacher_ht_steer_gdn_glitch_rescored', request_id=pending, count=ht_rescored)
++                    tau_val = float(ht_tau)
++                    ht_sum = 0.0
++                    g_sum = 0.0
++                    shift_abs_sum = 0.0
++                    tok_n = 0
++                    for idx_u, (i, raw_sc, st_sc) in enumerate(zip(usable, scores, ht_steer_scores, strict=True)):
++                        raw_lp = raw_sc['sampled_logps'].float().cpu()
++                        steer_lp = st_sc['sampled_logps'].float().cpu()
++                        probs16 = torch.softmax(raw_sc['logps'].float().cpu(), dim=-1)
++                        h_t = -(probs16 * probs16.clamp_min(1e-12).log()).sum(dim=-1)
++                        g_t = h_t / (h_t + tau_val)
++                        delta = g_t * (steer_lp - raw_lp)
++                        mixed_lp = raw_lp + delta
++                        values[i] = mixed_lp
++                        scores[idx_u] = {**raw_sc, "sampled_logps": mixed_lp}
++                        ht_sum += float(h_t.sum())
++                        g_sum += float(g_t.sum())
++                        shift_abs_sum += float(delta.abs().sum())
++                        tok_n += int(h_t.numel())
++                    event(logs, 'dynamic_sv_ht_mix_stats', request_id=pending,
++                          ht_tau=tau_val, total_tokens=tok_n,
++                          mean_ht=round(ht_sum / tok_n, 5) if tok_n else 0.0,
++                          mean_g=round(g_sum / tok_n, 5) if tok_n else 0.0,
++                          mean_abs_logp_shift=round(shift_abs_sum / tok_n, 5) if tok_n else 0.0)
                  if role=='teacher' and s.get('monitor_overlap'):
-@@ -115,11 +317,57 @@
+                     from steer_opd.training.overlap_monitor import save_top16
+                     top16=[{'ids':torch.empty((0,16),dtype=torch.int32),'logps':torch.empty((0,16)),
+@@ -115,11 +439,57 @@
                          'plan_binding':plan['binding'],
                          'sha256':file_sha256(target/'top16.pt.gz'),'assets':assets,
                          'source_ids':request['source_ids']})
@@ -549,7 +673,7 @@ diff -ruN a/src/steer_opd/training/scorer_service.py b/src/steer_opd/training/sc
              pending=None
          time.sleep(.05)
  
-@@ -147,7 +395,7 @@
+@@ -147,7 +517,7 @@
      folder.mkdir(parents=True,exist_ok=True)
      lock=(folder/'service.lock').open('a');fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
      (folder/'stop.json').unlink(missing_ok=True)
@@ -560,7 +684,7 @@ diff -ruN a/src/steer_opd/training/scorer_service.py b/src/steer_opd/training/sc
      signal.signal(signal.SIGTERM,interrupted)
 diff -ruN a/src/steer_opd/training/scoring.py b/src/steer_opd/training/scoring.py
 --- a/src/steer_opd/training/scoring.py	2026-12-05 21:32:01.551167305 +0800
-+++ b/src/steer_opd/training/scoring.py	2026-12-09 09:24:46.320265729 +0800
++++ b/src/steer_opd/training/scoring.py	2026-12-12 02:51:17.485398688 +0800
 @@ -22,30 +22,43 @@
  
  
@@ -690,7 +814,7 @@ diff -ruN a/src/steer_opd/training/scoring.py b/src/steer_opd/training/scoring.p
      return {'plan_binding':plan['binding'],'rows':prepared,'seed':42}
 diff -ruN a/src/steer_opd/training/scoring_request.py b/src/steer_opd/training/scoring_request.py
 --- a/src/steer_opd/training/scoring_request.py	2026-12-04 13:14:15.204627416 +0800
-+++ b/src/steer_opd/training/scoring_request.py	2026-12-09 03:03:26.242750438 +0800
++++ b/src/steer_opd/training/scoring_request.py	2026-12-12 02:51:17.485398688 +0800
 @@ -167,6 +167,10 @@
          raise ValueError('Scoring role is absent from this request')
      fields = ['native_'+role+'_'+field for field in ('prompt_token_ids', 'token_ids')]
@@ -702,7 +826,7 @@ diff -ruN a/src/steer_opd/training/scoring_request.py b/src/steer_opd/training/s
      arrays = _arrays(path, manifest['payload'], names)
      count = len(manifest['source_ids'])
      parts = [_slices(arrays, field, count) for field in fields]
-@@ -176,6 +180,42 @@
+@@ -176,6 +180,48 @@
      rows = [{'id': source_id, 'key': manifest['native_keys'][role][i],
               'prompt_token_ids': parts[0][i].tolist(), 'token_ids': parts[1][i].tolist()}
              for i, source_id in enumerate(manifest['source_ids'])]
@@ -716,6 +840,12 @@ diff -ruN a/src/steer_opd/training/scoring_request.py b/src/steer_opd/training/s
 +                raise ValueError('Dynamic SV metadata belongs to another rollout')
 +            row.update(question_id=source['question_id'], question=source['question'],
 +                       source_token_ids=tokens.tolist(), dynamic_sv_step=source['dynamic_sv_step'])
++            if 'sv_student_positive' in source:
++                row['sv_student_positive'] = bool(source['sv_student_positive'])
++            if 'sv_student_normal_eos' in source:
++                row['sv_student_normal_eos'] = bool(source['sv_student_normal_eos'])
++            if 'sv_teacher_positive' in source:
++                row['sv_teacher_positive'] = bool(source['sv_teacher_positive'])
 +            t_meta = record.get('native', {}).get('teacher', {})
 +            if 'apply_gates_hex' in t_meta:
 +                n_tok = len(row['token_ids'])
@@ -747,7 +877,7 @@ diff -ruN a/src/steer_opd/training/scoring_request.py b/src/steer_opd/training/s
  
 diff -ruN a/src/steer_opd/training/verl_adapter.py b/src/steer_opd/training/verl_adapter.py
 --- a/src/steer_opd/training/verl_adapter.py	2026-12-07 10:55:02.962188703 +0800
-+++ b/src/steer_opd/training/verl_adapter.py	2026-12-09 03:05:49.163843632 +0800
++++ b/src/steer_opd/training/verl_adapter.py	2026-12-12 02:51:17.485398688 +0800
 @@ -40,7 +40,15 @@
          result = distillation_loss(reply['alignment'], tensors['old_log_probs'][i, :length],
              reply['teacher_logps'], settings=settings, reference_logps=reply.get('reference_logps'),
@@ -766,8 +896,8 @@ diff -ruN a/src/steer_opd/training/verl_adapter.py b/src/steer_opd/training/verl
          effective[i, :length] = result.alignment_mask.to(effective.device)
          counts.append(result.valid_tokens)
 diff -ruN a/src/steer_opd/training/verl_entry.py b/src/steer_opd/training/verl_entry.py
---- a/src/steer_opd/training/verl_entry.py	2026-12-09 03:03:26.189750033 +0800
-+++ b/src/steer_opd/training/verl_entry.py	2026-12-09 05:05:37.003427723 +0800
+--- a/src/steer_opd/training/verl_entry.py	2026-12-12 02:51:17.476398624 +0800
++++ b/src/steer_opd/training/verl_entry.py	2026-12-12 02:51:17.487398702 +0800
 @@ -236,7 +236,7 @@
      if (plan.get('run_purpose')!='formal_training' or not 1<=s['total_steps']<=64
              or s['train_batch_size']!=32 or s['rollout_n']!=4 or not s['monitor_evaluation']
@@ -791,12 +921,12 @@ diff -ruN a/src/steer_opd/training/verl_entry.py b/src/steer_opd/training/verl_e
              or count('student_rollout_logprob_reuse')!=2 or count('student_logprob')!=0
              or plan.get('student_logprob_source')!=STUDENT_LOGPROB_SOURCE
              or count('student_rollout_weight_sync')<2 or count('teacher_sleep_ack')!=2
-@@ -315,9 +321,63 @@
+@@ -315,9 +321,79 @@
      parser.add_argument('--wait-seconds',type=int,default=3600,help='Maximum wait for the specified GPU pool; 0 fails immediately if busy')
      parser.add_argument('--run-name');parser.add_argument('--teacher-layer',type=int,default=29)
      parser.add_argument('--train-output-root',help='Training output root; default project outputs/, other stages stay in outputs/')
 -    parser.add_argument('--operator',choices=['slerp','additive'],default='slerp')
-+    parser.add_argument('--operator',choices=['slerp','additive','deficit_slerp'],default='slerp')
++    parser.add_argument('--operator',choices=['slerp','additive','deficit_slerp','spherical_vmf_proto','spherical_vmf_axis','spherical_vmf_soft_axis'],default='slerp')
      parser.add_argument('--alpha',type=float,default=.1);parser.add_argument('--sv-bank')
 +    parser.add_argument('--sv-max-context-len', type=int, default=VerlSettings.sv_max_context_len,
 +                        help='Prompt plus answer context used to estimate the dynamic SV')
@@ -847,6 +977,22 @@ diff -ruN a/src/steer_opd/training/verl_entry.py b/src/steer_opd/training/verl_e
 +                        help='Minimum token position for late newline discourse-boundary SV gating')
 +    parser.add_argument('--sv-style-anchor-coef', type=float, default=None,
 +                        help='Optional cross-family SV-gate-restricted student Step-0 initialization anchor coefficient')
++    parser.add_argument('--sv-term-teacher-pools', default=None,
++                        help='Optional pre-cached Closing-M teacher pools for online Dual-SV v_term')
++    parser.add_argument('--sv-term-closing-tokens', type=int, default=VerlSettings.sv_term_closing_tokens,
++                        help='Closing window length M for v_term extraction')
++    parser.add_argument('--sv-term-apply-tokens', type=int, default=VerlSettings.sv_term_apply_tokens,
++                        help='Tail window length (including EOS) for v_term injection on normal-EOS trajectories')
++    parser.add_argument('--sv-term-alpha', type=float, default=None,
++                        help='Slerp/DeficitSlerp strength for v_term on normal-EOS tail')
++    parser.add_argument('--sv-term-operator', choices=['slerp', 'deficit_slerp'], default=VerlSettings.sv_term_operator,
++                        help='Steering operator for v_term on normal-EOS tail')
++    parser.add_argument('--sv-ht-tau', type=float, default=None,
++                        help='Teacher-uncertainty (H_T) log-linear steering mixture temperature tau > 0 (gate-free TU-Steer-OPD)')
++    parser.add_argument('--no-sv-inbatch-positive-only', action='store_true',
++                        help='Use all in-batch student rollouts instead of filtering to positive (correct & normal_eos) S+ trajectories')
++    parser.add_argument('--sv-apply-positive-only', action='store_true',
++                        help='Apply teacher steering only to positive (S+) student trajectories, keeping S- unsteered Vanilla')
 +    parser.add_argument('--lr-scheduler', choices=['constant','cosine'], default='constant',
 +                        help='Actor learning rate schedule (constant or cosine)')
 +    parser.add_argument('--min-lr-ratio', type=float, default=None,
@@ -856,7 +1002,7 @@ diff -ruN a/src/steer_opd/training/verl_entry.py b/src/steer_opd/training/verl_e
      parser.add_argument('--presence-penalty',type=float,default=DEFAULT_STUDENT_PRESENCE_PENALTY,help='Student generation penalty for training rollouts and validation; OPD and Top16 use raw model probabilities')
      parser.add_argument('--anchor-coef',type=float,default=.5)
      parser.add_argument('--reference-model',default='assets/models/Qwen3.5-0.8B')
-@@ -401,20 +461,58 @@
+@@ -401,20 +477,63 @@
          evaluation_max_response_length=args.evaluation_max_response_length,
          train_batch_size=args.batch_size if args.batch_size is not None else (len(students) if args.acceptance_run else 32),
          total_steps=args.total_steps if args.total_steps is not None else (2 if args.acceptance_run else 64),teacher_layer=args.teacher_layer,
@@ -877,6 +1023,11 @@ diff -ruN a/src/steer_opd/training/verl_entry.py b/src/steer_opd/training/verl_e
 +        sv_frozen_bank=args.sv_frozen_bank,sv_variant=args.sv_variant,
 +        sv_disc_alpha=args.sv_disc_alpha,sv_eqdepth_disc_bank=args.sv_eqdepth_disc_bank,
 +        sv_disc_min_position=args.sv_disc_min_position,sv_style_anchor_coef=args.sv_style_anchor_coef,
++        sv_term_teacher_pools=args.sv_term_teacher_pools,sv_term_closing_tokens=args.sv_term_closing_tokens,
++        sv_term_apply_tokens=args.sv_term_apply_tokens,sv_term_alpha=args.sv_term_alpha,
++        sv_term_operator=args.sv_term_operator,sv_ht_tau=args.sv_ht_tau,
++        sv_inbatch_positive_only=not bool(args.no_sv_inbatch_positive_only),
++        sv_apply_positive_only=bool(args.sv_apply_positive_only),
 +        lr_scheduler=args.lr_scheduler,min_lr_ratio=args.min_lr_ratio,
 +        mask_repetitive_suffix=bool(args.mask_repetitive_suffix),
          presence_penalty=args.presence_penalty,gpu_wait_seconds=args.wait_seconds,
@@ -920,9 +1071,9 @@ diff -ruN a/src/steer_opd/training/verl_entry.py b/src/steer_opd/training/verl_e
      else:plan['run_purpose']='formal_training'
      if args.plan_only:
 diff -ruN a/src/steer_opd/training/verl_plan.py b/src/steer_opd/training/verl_plan.py
---- a/src/steer_opd/training/verl_plan.py	2026-12-09 03:03:26.190750040 +0800
-+++ b/src/steer_opd/training/verl_plan.py	2026-12-09 05:05:36.963426707 +0800
-@@ -63,7 +63,35 @@
+--- a/src/steer_opd/training/verl_plan.py	2026-12-12 02:51:17.476398624 +0800
++++ b/src/steer_opd/training/verl_plan.py	2026-12-12 02:51:17.487398702 +0800
+@@ -63,7 +63,43 @@
      teacher_layer: int = 29
      alpha: float = 0.1
      operator: str = 'slerp'
@@ -953,13 +1104,21 @@ diff -ruN a/src/steer_opd/training/verl_plan.py b/src/steer_opd/training/verl_pl
 +    sv_eqdepth_disc_bank: str | None = None
 +    sv_disc_min_position: int = 1536
 +    sv_style_anchor_coef: float | None = None
++    sv_term_teacher_pools: str | None = None
++    sv_term_closing_tokens: int = 48
++    sv_term_apply_tokens: int = 64
++    sv_term_alpha: float | None = None
++    sv_term_operator: str = 'slerp'
++    sv_ht_tau: float | None = None
++    sv_inbatch_positive_only: bool = True
++    sv_apply_positive_only: bool = False
 +    lr_scheduler: str = 'constant'
 +    min_lr_ratio: float | None = None
 +    mask_repetitive_suffix: bool = False
      teacher_memory: float = 0.75
      reference_memory: float = 0.06
      anchor_memory: float = 0.18
-@@ -130,6 +158,88 @@
+@@ -130,6 +166,106 @@
              raise ValueError('Evaluation response length must be a positive integer')
          if not 0 <= self.teacher_layer < 40:raise ValueError('Invalid teacher block')
          validate_operator(self.operator, self.alpha)
@@ -1040,6 +1199,24 @@ diff -ruN a/src/steer_opd/training/verl_plan.py b/src/steer_opd/training/verl_pl
 +            raise ValueError('sv_disc_alpha is only valid with bicomp_* sv_variant or sv_eqdepth_disc_bank')
 +        if self.sv_style_anchor_coef is not None and not float(self.sv_style_anchor_coef) > 0.0:
 +            raise ValueError('sv_style_anchor_coef must be positive when set')
++        if self.sv_term_teacher_pools is not None or self.sv_term_alpha is not None:
++            if self.sv_probe_set is None:
++                raise ValueError('Dual-SV termination steering requires online probe mode (sv_probe_set)')
++            if not isinstance(self.sv_term_teacher_pools, str) or not self.sv_term_teacher_pools.strip():
++                raise ValueError('sv_term_teacher_pools must be a nonempty path')
++            if self.sv_term_alpha is None or not 0.0 < float(self.sv_term_alpha) <= 1.0:
++                raise ValueError('sv_term_alpha must lie in (0, 1]')
++            if int(self.sv_term_closing_tokens) < 1 or int(self.sv_term_apply_tokens) < 1:
++                raise ValueError('sv_term_closing_tokens and sv_term_apply_tokens must be positive')
++            if self.sv_term_operator not in ('slerp', 'deficit_slerp'):
++                raise ValueError('sv_term_operator must be slerp or deficit_slerp')
++        if self.sv_ht_tau is not None:
++            if not float(self.sv_ht_tau) > 0.0:
++                raise ValueError('sv_ht_tau must be positive')
++            if not float(self.alpha) > 0.0:
++                raise ValueError('sv_ht_tau requires positive alpha')
++            if any(x is not None for x in (self.sv_apply_low_entropy_quantile, self.sv_zeroleak_gamma, self.sv_tangent_gamma, self.sv_term_alpha)):
++                raise ValueError('sv_ht_tau cannot be combined with entropy gates, zeroleak/tangent, or term steering')
 +        if self.lr_scheduler not in ('constant', 'cosine'):
 +            raise ValueError('lr_scheduler must be constant or cosine')
 +        if self.min_lr_ratio is not None:
@@ -1048,7 +1225,7 @@ diff -ruN a/src/steer_opd/training/verl_plan.py b/src/steer_opd/training/verl_pl
          if not 0 < self.learning_rate < 1:raise ValueError('Invalid learning rate')
          if self.score_max_model_len <= 1024 + self.max_response_length:
              raise ValueError('Leave room for teacher retokenization and one completion token')
-@@ -145,6 +255,14 @@
+@@ -145,6 +281,14 @@
  
  def build_verl_plan(experiment, settings=None, loss=None):
      settings, loss = settings or VerlSettings(), loss or TrainingLossConfig.from_experiment(experiment)
@@ -1063,7 +1240,7 @@ diff -ruN a/src/steer_opd/training/verl_plan.py b/src/steer_opd/training/verl_pl
      dedicated = settings.teacher_gpu is not None
      shared_four = settings.gpu_profile == SHARED_A100_3X3090_GPU_PROFILE
      if (dedicated or shared_four) and loss.loss_type != 'traditional_opd':
-@@ -171,6 +289,104 @@
+@@ -171,6 +315,121 @@
      hashes = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
                for p in inputs}
      deployment = asdict(settings)
@@ -1091,6 +1268,8 @@ diff -ruN a/src/steer_opd/training/verl_plan.py b/src/steer_opd/training/verl_pl
 +            cf_meta['tangent_err_floor'] = float(settings.sv_tangent_err_floor)
 +        if settings.sv_layer_alphas is not None:
 +            cf_meta['layer_alphas'] = [float(x) for x in settings.sv_layer_alphas]
++        if settings.sv_ht_tau is not None:
++            cf_meta['ht_tau'] = float(settings.sv_ht_tau)
 +        reference = {'sv_frozen_bank': cf_meta}
 +        reference_phase = 'frozen_clean64_bank_lookup'
 +    elif settings.sv_probe_set is not None:
@@ -1137,6 +1316,21 @@ diff -ruN a/src/steer_opd/training/verl_plan.py b/src/steer_opd/training/verl_pl
 +            probe_meta['eqdepth_disc_sha256'] = eqd_sha
 +            probe_meta['disc_alpha'] = float(settings.sv_disc_alpha)
 +            probe_meta['disc_min_position'] = int(settings.sv_disc_min_position)
++        if settings.sv_term_teacher_pools is not None:
++            term_pools_by_layer, term_pool_sha = load_probe_teacher_pools_multi(settings.sv_term_teacher_pools, layers=probe_layers)
++            for layer in probe_layers:
++                missing_term = [item['id'] for item in probe_items if item['id'] not in term_pools_by_layer[layer]]
++                if missing_term:
++                    raise ValueError(f'Term teacher pools missing {len(missing_term)} probe questions at layer {layer}')
++            hashes[settings.sv_term_teacher_pools] = term_pool_sha
++            probe_meta['term_teacher_pools'] = settings.sv_term_teacher_pools
++            probe_meta['term_teacher_pools_sha256'] = term_pool_sha
++            probe_meta['term_closing_tokens'] = int(settings.sv_term_closing_tokens)
++            probe_meta['term_apply_tokens'] = int(settings.sv_term_apply_tokens)
++            probe_meta['term_alpha'] = float(settings.sv_term_alpha)
++            probe_meta['term_operator'] = str(settings.sv_term_operator)
++        if settings.sv_ht_tau is not None:
++            probe_meta['ht_tau'] = float(settings.sv_ht_tau)
 +        reference = {'sv_probe': probe_meta}
 +        reference_phase = 'fused_clean_probe_generation'
 +    else:
@@ -1168,7 +1362,7 @@ diff -ruN a/src/steer_opd/training/verl_plan.py b/src/steer_opd/training/verl_pl
      evaluation_length = deployment.pop('evaluation_max_response_length')
      if settings.monitor_evaluation:
          deployment['evaluation_max_response_length'] = evaluation_length or settings.max_response_length
-@@ -209,6 +425,7 @@
+@@ -209,6 +468,7 @@
              'input_data_dir': str(source), 'data_policy':'all_train','train_split':'all','train_questions':1024,
              'training_ids_sha256':digest(ids),'question_source_sha256':hashes[str(questions.relative_to(ROOT))],
              'automatic_evaluation': settings.monitor_evaluation, 'steering_role': 'teacher', 'direction': 'S-T',
@@ -1176,7 +1370,7 @@ diff -ruN a/src/steer_opd/training/verl_plan.py b/src/steer_opd/training/verl_pl
              'granularity': 'global', 'gate': 'all', 'strength_policy': 'fixed',
              'student_rollout_steering': False, 'student_training_steering': False,
              'request_seed_policy': SEED_POLICY,
-@@ -222,7 +439,9 @@
+@@ -222,7 +482,9 @@
              'checkpoint_retention':settings.checkpoint_retention,
              'resource_mode':resource_mode,
              'gpu_admission':'single_admission_for_whole_pool',
@@ -1187,7 +1381,7 @@ diff -ruN a/src/steer_opd/training/verl_plan.py b/src/steer_opd/training/verl_pl
              'on_policy': {'ppo_epochs': 1, 'optimizer_steps_per_rollout_batch': 1,
                            'rollout_n': settings.rollout_n, **student_sampling(deployment),
                            'sampling_matches_raw_model': False},
-@@ -252,7 +471,8 @@
+@@ -252,7 +514,8 @@
                 *Path(__file__).resolve().parent.glob('*.yaml'), ROOT/'src/steer_opd/compass_alignment.py',
                 ROOT/'src/steer_opd/easysteer_static.py', ROOT/'src/steer_opd/easysteer_worker.py',
                 ROOT/'scripts/run_on_idle_gpus.py', ROOT/'src/steer_opd/generation_policy.py',
@@ -1197,7 +1391,7 @@ diff -ruN a/src/steer_opd/training/verl_plan.py b/src/steer_opd/training/verl_pl
      from steer_opd.training.rethinking_defaults import provenance
      plan['rethinking_defaults']=provenance()
      if settings.gpu_profile in MIXED_GPU_PROFILES:
-@@ -427,6 +647,11 @@
+@@ -428,6 +691,11 @@
          overrides['actor_rollout_ref.rollout.engine_kwargs.vllm.async_scheduling'] = False
      if s.get('actor_activation_offload') is False:
          overrides['actor_rollout_ref.model.enable_activation_offload'] = False
@@ -1210,9 +1404,45 @@ diff -ruN a/src/steer_opd/training/verl_plan.py b/src/steer_opd/training/verl_pl
          if response_width > training_length:
              # The per-request cap controls generation. The shared worker must also fit the longer output.
 diff -ruN a/src/steer_opd/training/verl_trainer.py b/src/steer_opd/training/verl_trainer.py
---- a/src/steer_opd/training/verl_trainer.py	2026-12-09 03:03:26.192750056 +0800
-+++ b/src/steer_opd/training/verl_trainer.py	2026-12-09 03:03:26.246750468 +0800
-@@ -84,6 +84,16 @@
+--- a/src/steer_opd/training/verl_trainer.py	2026-12-12 02:51:17.476398624 +0800
++++ b/src/steer_opd/training/verl_trainer.py	2026-12-12 02:51:17.486398695 +0800
+@@ -70,6 +70,35 @@
+                 from steer_opd.training.p0_protocol import gold_answers
+                 questions = ROOT / self.steer_plan['input_data_dir'] / 'questions_source.json'
+                 self.p0_gold = {row['id']: row['gold'] for row in gold_answers(questions, ROOT / protocol['gold'])}
++            self._sv_train_gold = None
++            self._sv_teacher_passing_qids = None
++            if (self.steer_plan.get('sv_mode') == 'dynamic'
++                    and not self.steer_plan.get('sv_probe')
++                    and not self.steer_plan.get('sv_frozen_bank')
++                    and self.steer_plan['settings'].get('sv_inbatch_positive_only', True)
++                    and float(self.steer_plan['settings'].get('alpha') or 0.0) > 0.0):
++                from steer_opd.resumable_core import read_json
++                q_path = ROOT / self.steer_plan['input_data_dir'] / 'questions_source.json'
++                if q_path.is_file():
++                    q_rows = read_json(q_path)
++                    self._sv_train_gold = {
++                        row['id']: str(row.get('answer', row.get('gold', '')) or '').strip()
++                        for row in q_rows
++                    }
++                    if ref_meta := self.steer_plan.get('sv_reference_rollouts'):
++                        from steer_opd.training.dynamic_sv import (
++                            filter_passing_teacher_references, load_reference_rollouts,
++                        )
++                        ref_rows, _, _, ref_health = load_reference_rollouts(
++                            ref_meta['path'], expected_sha256=ref_meta['sha256'], return_health=True,
++                        )
++                        self._sv_teacher_passing_qids = filter_passing_teacher_references(
++                            ref_rows, q_rows, reference_health=ref_health,
++                        )
++                        event(self.log_folder, 'dynamic_sv_teacher_reference_grade',
++                              total_questions=len(q_rows),
++                              passing_teacher_questions=(len(self._sv_teacher_passing_qids)
++                                                         if self._sv_teacher_passing_qids is not None else len(q_rows)))
+             with phase(self.log_folder,'student_initial_offload'):
+                 self.actor_rollout_wg.to('cpu',model=True,optimizer=True,grad=True)
+ 
+@@ -84,6 +113,25 @@
              expected=self.steer_plan['settings']['train_batch_size']*self.steer_plan['settings']['rollout_n']
              if len(rows)!=expected:
                  raise RuntimeError(f'Training rollout batch has {len(rows)} trajectories; expected {expected}')
@@ -1226,10 +1456,19 @@ diff -ruN a/src/steer_opd/training/verl_trainer.py b/src/steer_opd/training/verl
 +                row['dynamic_sv_step'] = self.global_steps
 +                if low_ent_q is not None:
 +                    row['_student_h16'] = student_h16_from_top_logprobs(topk_lps[idx_r])
++            if getattr(self, '_sv_train_gold', None):
++                from steer_opd.training.dynamic_sv import grade_inbatch_student_rollouts
++                with phase(self.log_folder, 'cpu_dynamic_sv_inbatch_grade', step=self.global_steps):
++                    grade_stats = grade_inbatch_student_rollouts(
++                        rows, self.scorer.codecs['student'].tokenizer,
++                        self.scorer.codecs['student'].eos, self._sv_train_gold,
++                        teacher_passing_qids=getattr(self, '_sv_teacher_passing_qids', None),
++                    )
++                event(self.log_folder, 'dynamic_sv_inbatch_grade', step=self.global_steps, **grade_stats)
              with phase(self.log_folder,'teacher_scoring_phase',step=self.global_steps,trajectories=len(rows)):
                  with self.handover.frozen_scoring():scored=self.scorer.score(rows)
              overlap_metrics={}
-@@ -97,6 +107,11 @@
+@@ -97,6 +145,11 @@
                      masks, counts = training_masks(batch, rows, scored, self.scorer.codecs['student'],
                                                      self.p0_gold, protocol['alignment'])
                  event(self.log_folder, 'p0_rollout_health', step=self.global_steps, **counts)
@@ -1241,7 +1480,7 @@ diff -ruN a/src/steer_opd/training/verl_trainer.py b/src/steer_opd/training/verl
              attach_advantages(batch,scored,TrainingLossConfig(**self.steer_plan['training_loss']), training_masks=masks)
              self.handover.require_student()
              with phase(self.log_folder,'student_update',step=self.global_steps,
-@@ -119,9 +134,10 @@
+@@ -119,9 +172,10 @@
              if self.steer_plan.get('run_purpose')=='formal_training' and self.global_steps==self.steer_plan.get('resume_source',{}).get('step',0)+1:
                  atomic_json(ROOT/self.steer_plan['output']/'metadata/formal_runtime_acceptance.json',{
                      'status':'passed','plan_binding':self.steer_plan['binding'],'actual_step':self.global_steps,

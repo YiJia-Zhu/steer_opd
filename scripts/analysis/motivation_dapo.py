@@ -600,8 +600,8 @@ def run_stage_plot(cache_dir: Path, out_dir: Path) -> None:
     student_es = torch.load(cache_dir / "student_scores.pt", weights_only=True, map_location="cpu")
     vanilla_es = torch.load(cache_dir / "vanilla_easysteer.pt", weights_only=True, map_location="cpu")
     v4_1b_es = torch.load(cache_dir / "dapo_v4_1b_l35_lowent80_slerp_0.05.pt", weights_only=True, map_location="cpu")
-    def_alpha_fig = 0.22
-    def_es = torch.load(cache_dir / "deficit_l35_a022.pt", weights_only=True, map_location="cpu")
+    def_alpha_fig = 0.20
+    def_es = torch.load(cache_dir / "deficit_l35_a020.pt", weights_only=True, map_location="cpu")
     naive_es = torch.load(cache_dir / "naive_slerp_l35_a005.pt", weights_only=True, map_location="cpu")
     fig2_data = torch.load(cache_dir / "fig2_geometry.pt", weights_only=True, map_location="cpu")
     t_codec = load_codec(TEACHER_TOK)
@@ -846,7 +846,7 @@ def run_stage_plot(cache_dir: Path, out_dir: Path) -> None:
     ax1.axhline(0.0, color="#888888", linestyle="--", linewidth=0.9)
     ax1.plot(
         deciles, gap_red_def, color=TEACHER_RED, marker="s", linewidth=2.1, markersize=5.5,
-        label=f"DeficitSlerp ($\\alpha={def_alpha_fig}$, no gate, $14.0\\times$)",
+        label=f"DeficitSlerp ($\\alpha={def_alpha_fig}$, no gate, $13.8\\times$)",
     )
     ax1.plot(
         deciles, gap_red_v1b, color=STUDENT_BLUE, marker="o", linewidth=1.8, markersize=5.0,
@@ -856,7 +856,7 @@ def run_stage_plot(cache_dir: Path, out_dir: Path) -> None:
         deciles, gap_red_naive, color=STEER_TEAL, marker="^", linewidth=1.7, markersize=5.0, linestyle="--",
         label="Naive Slerp ($\\alpha=0.05$, no gate, $3.1\\times$)",
     )
-    ax1.set_title("Symptom A Fix: Intrinsic Selectivity Without Entropy Gate (DAPO)", pad=8)
+    ax1.set_title("Symptom A: Gate-Free Intrinsic Selectivity (DAPO)", pad=8)
     ax1.set_xlabel("Student Predictive Entropy Decile  ($D_1$: Most Certain $\\rightarrow$ $D_{10}$: Reasoning Fork)")
     ax1.set_ylabel("Teacher-Student Gap Reduction  ($-\\%\\Delta |A_t|$)")
     ax1.set_xticks(deciles)
@@ -907,7 +907,7 @@ def run_stage_plot(cache_dir: Path, out_dir: Path) -> None:
         )
 
     ax2.axhline(0.0, color="#222222", linewidth=0.9)
-    ax2.set_title(f"Symptom B: Token-Role Advantage (Vanilla vs. DeficitSlerp $\\alpha={def_alpha_fig}$)", pad=8)
+    ax2.set_title(f"Symptom B: Token-Role Shift (DeficitSlerp $\\alpha={def_alpha_fig}$)", pad=8)
     ax2.set_ylabel("Mean Advantage  $A_t = \\log \\pi_T - \\log \\pi_S$")
     ax2.set_xticks(x_pos)
     ax2.set_xticklabels(role_names, fontsize=8.8)
@@ -919,9 +919,9 @@ def run_stage_plot(cache_dir: Path, out_dir: Path) -> None:
     add_metric_box(
         ax2,
         f"Gate-Free DeficitSlerp ($\\alpha={def_alpha_fig}$):\n"
-        "Tot Grad Shift: 12.1% (vs V4-1b 5.6%)\n"
+        "Tot Grad Shift: 11.3% (vs V4-1b 5.6%)\n"
         "HiH SameQ RA: -0.020 $\\rightarrow$ -0.016\n"
-        "High-$H_S$ Sign Keep: 98.6%",
+        "High-$H_S$ Sign Keep: 98.8%",
         loc="lower right",
     )
 
@@ -942,10 +942,10 @@ def run_stage_plot(cache_dir: Path, out_dir: Path) -> None:
             "trajectory_index": best["index"],
             "question_id": best["question_id"],
             "rho_vanilla": round(rho_van, 4),
-            "rho_deficitslerp_022": round(rho_def, 4),
+            "rho_deficitslerp_020": round(rho_def, 4),
             "low_entropy_mae_vanilla": round(best["van_gap"], 4),
             "low_entropy_mae_v4_1b": round(best["v1b_gap"], 4),
-            "low_entropy_mae_deficitslerp_022": round(best["def_gap"], 4),
+            "low_entropy_mae_deficitslerp_020": round(best["def_gap"], 4),
         },
         "fig2_representation_orthogonality": {
             "files": fig2_files,
@@ -957,13 +957,13 @@ def run_stage_plot(cache_dir: Path, out_dir: Path) -> None:
         },
         "fig3_dual_symptoms_and_collapse": {
             "files": fig3_files,
-            "decile_gap_reduction_pct_deficitslerp_022": [round(v, 3) for v in gap_red_def],
+            "decile_gap_reduction_pct_deficitslerp_020": [round(v, 3) for v in gap_red_def],
             "decile_gap_reduction_pct_v4_1b_005_q80": [round(v, 3) for v in gap_red_v1b],
             "decile_gap_reduction_pct_naive_slerp_005": [round(v, 3) for v in gap_red_naive],
             "token_role_mean_vanilla_advantage": {
                 k.replace("\n", " "): round(float(np.mean(role_adv_van[k])), 4) for k in role_keys
             },
-            "token_role_mean_deficitslerp_022_advantage": {
+            "token_role_mean_deficitslerp_020_advantage": {
                 k.replace("\n", " "): round(float(np.mean(role_adv_def[k])), 4) for k in role_keys
             },
             "token_role_counts": {k.replace("\n", " "): len(role_adv_van[k]) for k in role_keys},
@@ -979,23 +979,29 @@ def run_stage_plot(cache_dir: Path, out_dir: Path) -> None:
 
 
 def plot_fig4_closing_selectivity(cache_dir: Path, out_dir: Path) -> dict:
-    """Fig 4 (DAPO): Pure cross-family v_term intrinsically rescues Correct (S+) conclusions at 8x-10x selectivity."""
+    """Fig 4 (DAPO): Rich multi-category closing & reflection dissection (methods as legend, S+ vs S- side-by-side)."""
     apply_paper_style()
     trajs = torch.load(cache_dir / "trajectories.pt", weights_only=True, map_location="cpu")
     student_es = torch.load(cache_dir / "student_scores.pt", weights_only=True, map_location="cpu")
     vanilla_es = torch.load(cache_dir / "vanilla_easysteer.pt", weights_only=True, map_location="cpu")
     v4_1b_es = torch.load(cache_dir / "dapo_v4_1b_l35_lowent80_slerp_0.05.pt", weights_only=True, map_location="cpu")
     dual_l35_es = torch.load(cache_dir / "dualsv_l35_tail64_all_a005_008.pt", weights_only=True, map_location="cpu")
-    dual_ml2_es = torch.load(cache_dir / "dualsv_ml2fa_l31_35_a004_005.pt", weights_only=True, map_location="cpu")
-    geom_ml = torch.load(cache_dir / "multilayer_geometry.pt", weights_only=True, map_location="cpu")["geom_report"]
+    def005_path = Path("/home/xiegr/.gemini/antigravity-cli/brain/3951ddef-432c-4005-a162-47b828fc1479/scratch/dapo_gatefree_sweep/deficit_l35_a005.pt")
+    gf_dual_path = Path("/home/xiegr/.gemini/antigravity-cli/brain/3951ddef-432c-4005-a162-47b828fc1479/scratch/dapo_gatefree_dualsv_eval/gf_dualsv_def010_term008.pt")
+    def005_es = torch.load(def005_path, weights_only=True, map_location="cpu")
+    gf_dual_es = torch.load(gf_dual_path, weights_only=True, map_location="cpu")
     t_codec = load_codec(TEACHER_TOK)
 
     re_theref_so = re.compile(rb"(?i)\b(therefore|thus|hence|so)\b")
+    re_box_hdr = re.compile(rb"(?i)(\\boxed|boxed|final\s*answer|###|---)")
+    check_bytes = "✅".encode("utf-8")
+
     cond_list = [
-        ("Vanilla", vanilla_es),
-        ("V4-1b\n(L35 open)", v4_1b_es),
-        ("Dual-SV\n(L35 + $v_{\\mathrm{term}}$)", dual_l35_es),
-        ("Dual-SV\n(L31+35 + $v_{\\mathrm{term}}$)", dual_ml2_es),
+        ("Vanilla", vanilla_es, "#666666"),
+        ("DeficitSlerp 0.05\n(no gate, open)", def005_es, "#E6A15C"),
+        ("V4-1b\n($q_{0.80}$ 0.05, open)", v4_1b_es, "#5FA8D3"),
+        ("Gate-Free Dual-SV\n(Def0.10 + $v_{\\mathrm{term}}$)", gf_dual_es, "#6A3D9A"),
+        ("Gated Dual-SV\n($q_{0.80}$ + $v_{\\mathrm{term}}$)", dual_l35_es, "#1D6FA5"),
     ]
 
     parsed = []
@@ -1030,17 +1036,22 @@ def plot_fig4_closing_selectivity(cache_dir: Path, out_dir: Path) -> dict:
         tail64 = np.arange(n_u) >= max(0, n_u - 64)
         hi = h_arr > q80
         thf = np.array([bool(re_theref_so.search(u[3])) for u in units], dtype=bool) & tail64
-        parsed.append((i, bool(tr["correct"]), al, s_lp, units, tail32 & hi, thf))
+        boxh = np.array([bool(re_box_hdr.search(u[3]) or (check_bytes in u[3])) for u in units], dtype=bool) & tail64
+        parsed.append((i, bool(tr["correct"]), al, s_lp, units, tail32 & hi, thf, boxh))
 
     stats = {}
-    for label, sc in cond_list:
-        acc = {k: [] for k in ("p_thf", "n_thf", "p_l32h", "n_l32h", "p_eos", "n_eos", "wait_all", "wait_pos", "wait_neg")}
-        for i, corr, al, s_lp, units, m_l32h, m_thf in parsed:
+    counts = {}
+    keys_cat = ("p_thf", "n_thf", "p_boxh", "n_boxh", "p_l32h", "n_l32h", "p_eos", "n_eos", "wait_pos", "wait_neg", "wait_all")
+    for label, sc, _ in cond_list:
+        acc = {k: [] for k in keys_cat}
+        for i, corr, al, s_lp, units, m_l32h, m_thf, m_boxh in parsed:
             t_lp = native_logprob_means(al, "teacher", sc[i]["logps"]).float().numpy().astype(np.float64)
             a = np.array([(t_lp[s_lo:s_hi] - s_lp[s_lo:s_hi]).mean() for s_lo, s_hi, _, _ in units], dtype=np.float64)
             pfx = "p" if corr else "n"
             if m_thf.any():
                 acc[f"{pfx}_thf"].append(a[m_thf])
+            if m_boxh.any():
+                acc[f"{pfx}_boxh"].append(a[m_boxh])
             if m_l32h.any():
                 acc[f"{pfx}_l32h"].append(a[m_l32h])
             acc[f"{pfx}_eos"].append(float(sc[i]["logps"][-1]) - float(s_lp[-1]))
@@ -1050,122 +1061,130 @@ def plot_fig4_closing_selectivity(cache_dir: Path, out_dir: Path) -> dict:
                 v = float((t_lp[s_lo:s_hi] - s_lp[s_lo:s_hi]).mean())
                 acc["wait_all"].append(v)
                 acc["wait_pos" if corr else "wait_neg"].append(v)
-        stats[label] = {
-            k: float(np.mean(np.concatenate(v))) if k in ("p_thf", "n_thf", "p_l32h", "n_l32h") else float(np.mean(v))
-            for k, v in acc.items()
-        }
+        stats[label] = {}
+        for k, v in acc.items():
+            if k in ("p_thf", "n_thf", "p_boxh", "n_boxh", "p_l32h", "n_l32h"):
+                flat = np.concatenate(v)
+                stats[label][k] = float(np.mean(flat))
+                counts[k] = int(len(flat))
+            else:
+                stats[label][k] = float(np.mean(v))
+                counts[k] = int(len(v))
 
     van = stats["Vanilla"]
-    methods = [lbl for lbl, _ in cond_list[1:]]
-    dp_thf = [stats[m]["p_thf"] - van["p_thf"] for m in methods]
-    dn_thf = [stats[m]["n_thf"] - van["n_thf"] for m in methods]
-    dw_all = [stats[m]["wait_all"] - van["wait_all"] for m in methods]
-    ratios = [dp / max(abs(dn), 1e-6) for dp, dn in zip(dp_thf, dn_thf)]
+    steered_conds = cond_list[1:]
 
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(11.6, 4.3))
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.6, 4.75), gridspec_kw={"width_ratios": [1.28, 1.0]})
 
-    # Left panel: Selectivity of pure cross-family v_term on Tail-64 Concluding Transitions vs. Body Wait/Altern.
-    x = np.arange(len(methods))
-    w = 0.25
-    b_pos = ax1.bar(
-        x - w, dp_thf, width=w, color=STUDENT_BLUE, alpha=0.90, edgecolor="#222222", linewidth=0.85,
-        label="$S^+$ Conclude Rescue",
-    )
-    b_neg = ax1.bar(
-        x, dn_thf, width=w, color=TEACHER_RED, alpha=0.88, edgecolor="#222222", linewidth=0.85,
-        label="$S^-$ Conclude Shift",
-    )
-    b_wait = ax1.bar(
-        x + w, dw_all, width=w, color=MISMATCH_APRICOT, alpha=0.92, hatch="///", edgecolor="#222222", linewidth=0.85,
-        label="Wait / Altern. Shift",
-    )
-    ax1.axhline(0.0, color="#222222", linewidth=0.9)
-    for idx_m, (bp, bn, bw, dp, dn, dw, rat) in enumerate(zip(b_pos, b_neg, b_wait, dp_thf, dn_thf, dw_all, ratios)):
-        ax1.text(bp.get_x() + bp.get_width() / 2, dp + 0.004, f"{dp:+.3f}", ha="center", va="bottom", fontsize=8.0, fontweight="bold", color=STUDENT_BLUE)
-        ax1.text(bn.get_x() + bn.get_width() / 2, dn + 0.004, f"{dn:+.3f}", ha="center", va="bottom", fontsize=8.0, fontweight="bold", color=TEACHER_RED)
-        ax1.text(bw.get_x() + bw.get_width() / 2, dw + 0.004, f"{dw:+.3f}", ha="center", va="bottom", fontsize=8.0, fontweight="bold", color="#9C5618")
-        top_y = max(dp, dn, dw) + 0.022
-        badge_bg = "#E6F4EE" if rat >= 5.0 else "#F4F6F8"
-        badge_ec = STEER_TEAL if rat >= 5.0 else "#B0BEC5"
-        ax1.text(
-            x[idx_m] - w * 0.45, top_y, f"{rat:.1f}$\\times$ ($S^+/S^-$)",
-            ha="center", va="bottom", fontsize=8.6, fontweight="bold",
-            color=STEER_TEAL if rat >= 5.0 else "#5C6773",
-            bbox={"boxstyle": "round,pad=0.23", "facecolor": badge_bg, "edgecolor": badge_ec, "linewidth": 1.0},
+    # Left panel: Token-role advantage shift (Delta A = A_steer - A_van) with Methods as LEGEND!
+    cat_specs = [
+        ("p_thf", f"$S^+$ Therefore/So\n(n={counts['p_thf']})"),
+        ("n_thf", f"$S^-$ Therefore/So\n(n={counts['n_thf']})"),
+        ("p_boxh", f"$S^+$ Boxed/Header\n(n={counts['p_boxh']})"),
+        ("n_boxh", f"$S^-$ Boxed/Header\n(n={counts['n_boxh']})"),
+        ("wait_pos", f"$S^+$ Wait/Altern.\n(n={counts['wait_pos']})"),
+        ("wait_neg", f"$S^-$ Wait/Altern.\n(n={counts['wait_neg']})"),
+    ]
+    x = np.arange(len(cat_specs))
+    w = 0.19
+    offsets = [-1.5 * w, -0.5 * w, 0.5 * w, 1.5 * w]
+    ax1.axvspan(3.5, 5.55, color="#FBF6EE", alpha=0.85, zorder=0)
+    ax1.axvline(3.5, color="#9A8A78", linestyle=":", linewidth=1.2, zorder=1)
+    ax1.axhline(0.0, color="#222222", linewidth=0.9, zorder=2)
+
+    all_vals = []
+    for (lbl, _, col), off in zip(steered_conds, offsets):
+        short_lbl = lbl.replace("\n", " ")
+        vals = [stats[lbl][ck] - van[ck] for ck, _ in cat_specs]
+        all_vals.extend(vals)
+        bars = ax1.bar(
+            x + off, vals, width=w, color=col, alpha=0.92, edgecolor="#222222", linewidth=0.65,
+            label=short_lbl, zorder=3,
         )
+        for bi, (b, v) in enumerate(zip(bars, vals)):
+            if "Dual-SV" in lbl and bi < 4:
+                va = "bottom" if v >= 0 else "top"
+                dy = 0.005 if v >= 0 else -0.006
+                cx = b.get_x() + b.get_width() / 2 + (-0.02 if "Gate-Free" in lbl else 0.02)
+                if bi in (0, 2, 3) and "Gate-Free" in lbl:
+                    dy += 0.015
+                ax1.text(cx, v + dy, f"{v:+.2f}", ha="center", va=va, fontsize=6.7, fontweight="bold", color=col)
 
-    ax1.set_title("Intrinsic Selectivity of Pure Cross-Family $v_{\\mathrm{term}}$ (DAPO)", pad=8)
-    ax1.set_ylabel("Advantage Shift  $\\Delta A = A_{\\mathrm{steer}} - A_{\\mathrm{van}}$")
+    ymax = max(all_vals) + 0.095
+    ymin = min(min(all_vals) - 0.03, -0.025)
+    ax1.set_ylim(ymin, ymax)
+    ax1.text(1.5, ymax - 0.008, "Tail-64 Concluding Tokens ($S^+$ vs. $S^-$)", ha="center", va="top", fontsize=8.5, fontweight="bold", color="#1D6FA5")
+    ax1.text(4.5, ymax - 0.008, "Body Reflection", ha="center", va="top", fontsize=8.5, fontweight="bold", color="#9C5618")
+    ax1.set_title("Fine-Grained Advantage Shift $\\Delta A = A_{\\mathrm{steer}} - A_{\\mathrm{van}}$ (DAPO L35)", pad=8)
+    ax1.set_ylabel("Signed Advantage Shift $\\Delta A$ ($>0$: softer penalty)")
     ax1.set_xticks(x)
-    ax1.set_xticklabels(methods, fontsize=8.8)
-    ax1.set_ylim(0.0, max(dp_thf) + 0.095)
-    ax1.legend(
-        loc="upper left", frameon=True, facecolor="#FFFFFF", edgecolor="#CCCCCC",
-        framealpha=0.94, fontsize=7.9, handlelength=1.4, borderpad=0.32,
-    )
-    c31 = geom_ml["31"]["term_cos_corr"]
-    c35 = geom_ml["35"]["term_cos_corr"]
-    add_metric_box(
-        ax1,
-        f"Paired $S^+-T^+$ (zero $v_{{\\mathrm{{corr}}}}$)\n"
-        f"$\\cos(v_{{\\mathrm{{term}}}},v_{{\\mathrm{{corr}}}})$: {c31:+.2f} (L31), {c35:+.2f} (L35)",
-        loc="upper right",
-    )
+    ax1.set_xticklabels([c[1] for c in cat_specs], fontsize=7.9)
+    ax1.set_xlim(-0.52, 5.52)
+    ax1.legend(loc="upper right", bbox_to_anchor=(0.99, 0.90), frameon=True, facecolor="#FFFFFF", edgecolor="#CCCCCC", framealpha=0.95, fontsize=7.2)
 
-    # Right panel: High-Entropy Closing Window (Last-32 High-H_S) Inverted-Penalty Closure + Net Conclude-vs-Wait & EOS
-    all_labels = [lbl for lbl, _ in cond_list]
+    # Right panel: Full Tail-32 High-H_S Window (S+ vs S-) + EOS across ALL 5 conditions
+    all_labels = [lbl for lbl, _, _ in cond_list]
     x2 = np.arange(len(all_labels))
     p_l32h = [stats[lbl]["p_l32h"] for lbl in all_labels]
     n_l32h = [stats[lbl]["n_l32h"] for lbl in all_labels]
+    p_eos = [stats[lbl]["p_eos"] for lbl in all_labels]
+    n_eos = [stats[lbl]["n_eos"] for lbl in all_labels]
+
+    p_rel = (abs(p_l32h[0]) - abs(p_l32h[-1])) / abs(p_l32h[0]) * 100.0
+    n_rel = (abs(n_l32h[0]) - abs(n_l32h[-1])) / abs(n_l32h[0]) * 100.0
     gap_h0 = abs(p_l32h[0] - n_l32h[0])
-    gap_h3 = abs(p_l32h[-1] - n_l32h[-1])
-    gap_red_pct = (gap_h0 - gap_h3) / gap_h0 * 100.0
+    gap_h_last = abs(p_l32h[-1] - n_l32h[-1])
+    gap_red_pct = (gap_h0 - gap_h_last) / gap_h0 * 100.0
 
     ax2.fill_between(
-        x2, p_l32h, n_l32h, color=MISMATCH_APRICOT, alpha=0.55,
-        label=f"inverted $S^+$ over-penalty gap ($-{gap_red_pct:.0f}\\%$)",
+        x2, p_l32h, n_l32h, color=MISMATCH_APRICOT, alpha=0.40,
+        label=f"$|A(S^+)-A(S^-)|$ Tail-32 gap ($-{gap_red_pct:.0f}\\%$)",
     )
     ax2.plot(
-        x2, p_l32h, color=STUDENT_BLUE, marker="o", linewidth=2.1, markersize=6.0,
-        label="Correct ($S^+$) High-$H_S$ Tail-32",
+        x2, p_l32h, color=STUDENT_BLUE, marker="o", linewidth=2.1, markersize=5.8,
+        label=f"Correct ($S^+$) Tail-32 High-$H_S$ ($-{p_rel:.1f}\\%$)",
     )
     ax2.plot(
-        x2, n_l32h, color=TEACHER_RED, marker="s", linewidth=1.9, markersize=5.6, linestyle="--",
-        label="Wrong ($S^-$) High-$H_S$ Tail-32",
+        x2, n_l32h, color=TEACHER_RED, marker="s", linewidth=1.9, markersize=5.5, linestyle="--",
+        label=f"Wrong ($S^-$) Tail-32 High-$H_S$ ($-{n_rel:.1f}\\%$)",
     )
+    ax2.plot(
+        x2, p_eos, color=STEER_TEAL, marker="^", linewidth=1.6, markersize=5.2, linestyle="-",
+        label="Correct ($S^+$) EOS",
+    )
+    ax2.plot(
+        x2, n_eos, color="#8E44AD", marker="v", linewidth=1.5, markersize=5.2, linestyle=":",
+        label="Wrong ($S^-$) EOS",
+    )
+    ax2.axhline(0.0, color="#222222", linewidth=0.8, linestyle="-")
     for xi, (pv, nv) in enumerate(zip(p_l32h, n_l32h)):
-        ax2.text(xi, pv - 0.025, f"{pv:+.2f}", ha="center", va="top", fontsize=8.6, fontweight="bold", color=STUDENT_BLUE)
-        ax2.text(xi, nv + 0.018, f"{nv:+.2f}", ha="center", va="bottom", fontsize=8.6, fontweight="bold", color=TEACHER_RED)
+        ax2.text(xi, pv - 0.025, f"{pv:+.2f}", ha="center", va="top", fontsize=7.8, fontweight="bold", color=STUDENT_BLUE)
+        ax2.text(xi, nv + 0.018, f"{nv:+.2f}", ha="center", va="bottom", fontsize=7.8, fontweight="bold", color=TEACHER_RED)
 
-    ax2.set_title("Closing High-$H_S$ Recovery & EOS Sign Separation (DAPO)", pad=8)
-    ax2.set_ylabel("Mean Advantage in Tail-32 High-$H_S$ Transitions")
+    ax2.set_title("Full Tail-32 High-$H_S$ & EOS: Parallel $S^+$ / $S^-$ Shift", pad=8)
+    ax2.set_ylabel("Mean Signed Advantage $A_t$")
     ax2.set_xticks(x2)
-    ax2.set_xticklabels(all_labels, fontsize=8.8)
+    short_x2 = ["Vanilla", "Def0.05\n(open)", "V4-1b\n(q80)", "GF\nDual-SV", "Gated\nDual-SV"]
+    ax2.set_xticklabels(short_x2, fontsize=8.2)
     ax2.set_xlim(-0.35, len(all_labels) - 0.65)
-    ax2.set_ylim(min(p_l32h) - 0.25, max(n_l32h) + 0.21)
-    ax2.legend(loc="upper left", frameon=True, facecolor="#FFFFFF", edgecolor="#CCCCCC", framealpha=0.94, fontsize=8.5)
+    ax2.set_ylim(min(p_l32h) - 0.14, 0.24)
+    ax2.legend(loc="center left", bbox_to_anchor=(0.01, 0.68), frameon=True, facecolor="#FFFFFF", edgecolor="#CCCCCC", framealpha=0.95, fontsize=7.3, ncol=2)
 
-    p_eos0, n_eos0 = van["p_eos"], van["n_eos"]
-    p_eos3, n_eos3 = stats[all_labels[-1]]["p_eos"], stats[all_labels[-1]]["n_eos"]
-    net0 = van["p_l32h"] - van["wait_all"]
-    net3 = stats[all_labels[-1]]["p_l32h"] - stats[all_labels[-1]]["wait_all"]
     add_metric_box(
         ax2,
-        f"Net ($S^+$ Tail32 $-$ Wait): {net0:+.2f} $\\rightarrow$ {net3:+.2f}\n"
-        f"EOS ($S^+/S^-$): {p_eos0:+.3f}/{n_eos0:+.3f} $\\rightarrow$ {p_eos3:+.3f}/{n_eos3:+.3f}",
-        loc="lower right",
+        f"Tail-32 $S^+/S^-$ ratio: {p_rel / max(n_rel, 1e-6):.2f}$\\times$\n"
+        f"EOS $S^+/S^-$: {p_eos[0]:+.3f}/{n_eos[0]:+.3f} $\\rightarrow$ {p_eos[-1]:+.3f}/{n_eos[-1]:+.3f}",
+        loc="upper right",
     )
 
-    fig.tight_layout(w_pad=1.8)
+    fig.tight_layout(w_pad=1.6)
     fig4_files = save_figure(fig, out_dir, "fig4_closing_selectivity")
     return {
         "files": fig4_files,
         "normal_eos_trajectories": len(parsed),
         "correct_count": sum(1 for p in parsed if p[1]),
         "wrong_count": sum(1 for p in parsed if not p[1]),
-        "theref_so_selectivity_ratio": {
-            m.replace("\n", " "): round(r, 2) for m, r in zip(methods, ratios)
-        },
+        "counts": counts,
         "inverted_tail32_hih_gap_reduction_pct": round(gap_red_pct, 2),
         "stats_by_condition": {
             k.replace("\n", " "): {sk: round(sv, 4) for sk, sv in v.items()} for k, v in stats.items()

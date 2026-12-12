@@ -17,6 +17,7 @@ from steer_opd.resumable_core import ROOT
 PROTOCOL = 'teacher_space_student_minus_teacher_reference_per_step_v1'
 PROBE_PROTOCOL = 'teacher_space_clean_probe64_fused_ema_v3'
 DEFAULT_REFERENCE_ROLLOUTS = 'outputs/step_1_rollout/teacher/teacher_rollouts.json'
+DEFAULT_DAPO_REFERENCE_ROLLOUTS = 'outputs/step_1_rollout/dapo_teacher_16k_pp2_188_seed42/teacher_rollouts.json'
 
 
 def reference_rollout_path(experiment, max_tokens):
@@ -27,19 +28,38 @@ def reference_rollout_path(experiment, max_tokens):
             raise ValueError('teacher_reference_rollouts must be a nonempty path')
         if online:
             raise ValueError('Choose teacher_reference_rollouts or online reference sampling, not both')
-    return None if online else path or DEFAULT_REFERENCE_ROLLOUTS
+    if online:
+        return None
+    if path:
+        return path
+    data_dir = str(experiment.get('input_data_dir') or experiment.get('training_input_data_dir') or '')
+    if 'dapo' in data_dir.lower() and (ROOT / DEFAULT_DAPO_REFERENCE_ROLLOUTS).is_file():
+        return DEFAULT_DAPO_REFERENCE_ROLLOUTS
+    return DEFAULT_REFERENCE_ROLLOUTS
 
 
-def load_reference_rollouts(path, *, expected_sha256=None):
+def _parse_reference_records(payload, path):
+    text = payload.decode('utf-8').strip()
+    if not text:
+        raise ValueError(f'Expected a nonempty teacher rollout list: {path}')
+    if text[0] == '[':
+        records = json.loads(text)
+    else:
+        records = [json.loads(line) for line in text.splitlines() if line.strip()]
+    if not isinstance(records, list) or not records:
+        raise ValueError(f'Expected a nonempty teacher rollout list: {path}')
+    return records
+
+
+def load_reference_rollouts(path, *, expected_sha256=None, return_health=False):
     payload = (ROOT / path).read_bytes()
     sha256 = hashlib.sha256(payload).hexdigest()
     if expected_sha256 is not None and sha256 != expected_sha256:
         raise ValueError(f'Frozen teacher reference rollouts changed: {path}')
-    records = json.loads(payload)
-    if not isinstance(records, list) or not records:
-        raise ValueError(f'Expected a nonempty teacher rollout list: {path}')
+    records = _parse_reference_records(payload, path)
 
     rows = {}
+    health = {}
     model_ids = set()
     for record in records:
         if not isinstance(record, dict):
@@ -51,10 +71,85 @@ def load_reference_rollouts(path, *, expected_sha256=None):
         if qid in rows:
             raise ValueError(f'Duplicate teacher rollout question ID: {qid}')
         rows[qid] = (question, answer)
+        fin = record.get('finish_reason')
+        sr = record.get('stop_reason')
+        health[qid] = (fin in (None, 'stop')) and (sr != 'repetition_detected')
         model_ids.add(model_id)
     if len(model_ids) != 1:
         raise ValueError(f'Teacher rollouts must come from a single checkpoint: {path}')
-    return rows, sha256, model_ids.pop()
+    model_id = model_ids.pop()
+    if return_health:
+        return rows, sha256, model_id, health
+    return rows, sha256, model_id
+
+
+def filter_passing_teacher_references(rollouts, questions, *, reference_health=None):
+    """Identify training question IDs whose saved teacher rollout is normal-stop and correct (T+)."""
+    from steer_opd.training.p0_protocol import graded_correct
+
+    passing = []
+    graded_any = False
+    for row in questions:
+        qid = row['id']
+        if reference_health is not None and not reference_health.get(qid, True):
+            continue
+        gold = str(row.get('answer', row.get('gold', '')) or '').strip()
+        if not gold or qid not in rollouts:
+            continue
+        graded_any = True
+        _, answer_text = rollouts[qid]
+        if graded_correct(answer_text, gold):
+            passing.append(qid)
+    if not graded_any or not passing:
+        return None
+    return sorted(passing)
+
+
+def grade_inbatch_student_rollouts(rows, student_tokenizer, student_eos_ids, gold_by_qid, *,
+                                   teacher_passing_qids=None):
+    """Grade current training batch student rollouts on CPU to tag clean positive S+ trajectories."""
+    from steer_opd.training.p0_protocol import graded_correct, rollout_health
+
+    t_pass = set(teacher_passing_qids) if teacher_passing_qids is not None else None
+    n_eos = n_correct = n_pos = n_rep = 0
+    pos_qids = set()
+    paired_pos_qids = set()
+    all_qids = set()
+    for row in rows:
+        qid = row['question_id']
+        all_qids.add(qid)
+        tokens = list(row['token_ids'])
+        health = rollout_health(tokens, student_eos_ids, sampled_stop_id=row.get('sampled_stop_id'))
+        is_eos = bool(health['normal_eos'])
+        n_eos += int(is_eos)
+        n_rep += int(health['repeated_without_eos'])
+        gold = gold_by_qid.get(qid, '')
+        if gold and tokens:
+            text = student_tokenizer.decode(tokens, skip_special_tokens=True, clean_up_tokenization_spaces=False)
+            is_correct = bool(graded_correct(text, gold))
+        else:
+            is_correct = False
+        n_correct += int(is_correct)
+        is_pos = bool(is_eos and is_correct)
+        t_ok = True if t_pass is None else (qid in t_pass)
+        n_pos += int(is_pos)
+        if is_pos:
+            pos_qids.add(qid)
+            if t_ok:
+                paired_pos_qids.add(qid)
+        row['sv_student_positive'] = is_pos
+        row['sv_student_normal_eos'] = is_eos
+        row['sv_teacher_positive'] = t_ok
+    return {
+        'total': len(rows),
+        'normal_eos': n_eos,
+        'correct': n_correct,
+        'positive': n_pos,
+        'positive_questions': len(pos_qids),
+        'paired_positive_questions': len(paired_pos_qids),
+        'total_questions': len(all_qids),
+        'repeated_without_eos': n_rep,
+    }
 
 
 def reference_text(rollouts, qid, question):
@@ -123,58 +218,141 @@ def generate_references(engine, codec, groups, sampling, *, max_model_len):
 
 
 def capture_answer_means(engine, tokenizer, student_tokenizer, groups, references, *,
-                         layer, hidden_size, max_context_len, prefix_tokens=None):
-    """Read both answer sets with the static SV answer-body (or prefix-capped) pooling protocol."""
+                         layer, hidden_size, max_context_len, prefix_tokens=None,
+                         positive_only=False, teacher_passing_qids=None,
+                         teacher_mean_cache=None):
+    """Read student & saved teacher answers with answer-body (or prefix-capped) pooling.
+
+    When `positive_only=True` and rows carry `sv_student_positive`, selects only clean positive
+    student rollouts (`S+`) paired with passing saved teacher rollouts (`T+`), falling back to
+    `sv_student_normal_eos` if the entire batch has zero positive rollouts. When
+    `teacher_mean_cache` is provided, reuses previously captured teacher reference vectors.
+    """
     from easysteer.capture import capture
     from vllm.capture import SelectSpec
 
+    has_pos_tags = positive_only and any(
+        'sv_student_positive' in row for group in groups for row in group
+    )
+    t_pass_set = set(teacher_passing_qids) if teacher_passing_qids is not None else None
+    prefix_key = int(prefix_tokens) if prefix_tokens else None
+
+    def _select_groups(flag_key):
+        selected = []
+        for group, reference in zip(groups, references, strict=True):
+            qid = group[0].get('question_id')
+            if has_pos_tags:
+                if t_pass_set is not None and qid not in t_pass_set:
+                    selected.append(None)
+                    continue
+                if not group[0].get('sv_teacher_positive', True):
+                    selected.append(None)
+                    continue
+                chosen = [row for row in group if row.get(flag_key)]
+                selected.append(chosen if chosen else None)
+            else:
+                selected.append(list(group))
+        return selected
+
+    selected_groups = _select_groups('sv_student_positive')
+    if has_pos_tags and not any(g is not None for g in selected_groups):
+        if any('sv_student_normal_eos' in row for group in groups for row in group):
+            selected_groups = _select_groups('sv_student_normal_eos')
+
     work = []
     paired_means = []
-    for group_index, (group, reference) in enumerate(zip(groups, references, strict=True)):
-        prompt = prompt_text(tokenizer, group[0]['question'], enable_thinking=False)
-        student_texts = student_tokenizer.batch_decode([row['source_token_ids'] for row in group],
-            skip_special_tokens=True, clean_up_tokenization_spaces=False)
-        encodings = [encode_answer(tokenizer, prompt, answer, max_context_len)
-                     for answer in [*student_texts, reference]]
-        usable = all(item['response_ids'] for item in encodings)
-        paired_means.append([] if usable else None)
-        if usable:
-            for item in encodings:
-                resp_start = len(item['prompt_ids'])
-                resp_end = (min(len(item['input_ids']), resp_start + int(prefix_tokens))
-                            if prefix_tokens else len(item['input_ids']))
-                tokens = item['input_ids'][:resp_end]
-                positions = list(range(resp_start, resp_end))
-                work.append((group_index, tokens, positions))
+    cached_teacher_for_group = {}
+    for group_index, (chosen, reference) in enumerate(zip(selected_groups, references, strict=True)):
+        if not chosen:
+            paired_means.append(None)
+            continue
+        qid = chosen[0].get('question_id')
+        prompt = prompt_text(tokenizer, chosen[0]['question'], enable_thinking=False)
+        student_texts = student_tokenizer.batch_decode(
+            [row['source_token_ids'] for row in chosen],
+            skip_special_tokens=True, clean_up_tokenization_spaces=False,
+        )
+        cache_key = (qid, int(layer), prefix_key) if (teacher_mean_cache is not None and qid is not None) else None
+        cached_t = teacher_mean_cache.get(cache_key) if cache_key is not None else None
+        if cached_t is not None:
+            encodings = [encode_answer(tokenizer, prompt, answer, max_context_len) for answer in student_texts]
+            usable = all(item['response_ids'] for item in encodings)
+            paired_means.append([] if usable else None)
+            if usable:
+                cached_teacher_for_group[group_index] = cached_t
+                for item in encodings:
+                    resp_start = len(item['prompt_ids'])
+                    resp_end = (min(len(item['input_ids']), resp_start + prefix_key)
+                                if prefix_key else len(item['input_ids']))
+                    tokens = item['input_ids'][:resp_end]
+                    positions = list(range(resp_start, resp_end))
+                    work.append((group_index, tokens, positions, None))
+        else:
+            encodings = [encode_answer(tokenizer, prompt, answer, max_context_len)
+                         for answer in [*student_texts, reference]]
+            usable = all(item['response_ids'] for item in encodings)
+            paired_means.append([] if usable else None)
+            if usable:
+                for idx_e, item in enumerate(encodings):
+                    resp_start = len(item['prompt_ids'])
+                    resp_end = (min(len(item['input_ids']), resp_start + prefix_key)
+                                if prefix_key else len(item['input_ids']))
+                    tokens = item['input_ids'][:resp_end]
+                    positions = list(range(resp_start, resp_end))
+                    store_key = cache_key if idx_e == len(encodings) - 1 else None
+                    work.append((group_index, tokens, positions, store_key))
     if not work:
         return paired_means
 
     scheduler = engine.llm_engine.vllm_config.scheduler_config
-    budgets = capture_budgets(sum(len(positions) for _, _, positions in work),
+    budgets = capture_budgets(sum(len(positions) for _, _, positions, _ in work),
                               hidden_size, 1, scheduler.max_num_batched_tokens)
-    result = capture(engine, [{'prompt_token_ids': tokens} for _, tokens, _ in work],
+    result = capture(engine, [{'prompt_token_ids': tokens} for _, tokens, _, _ in work],
                      max_tokens=1, layers=[layer], dtype='bfloat16', steering=False, seed=42,
                      repetition_detection=vllm_repetition_detection(),
-                     per_prompt_selects=[SelectSpec(prompt_positions=positions) for _, _, positions in work],
+                     per_prompt_selects=[SelectSpec(prompt_positions=positions) for _, _, positions, _ in work],
                      **budgets)
     if list(result.layer_ids) != [layer] or len(result.outputs) != len(work):
         raise ValueError('Dynamic SV capture returned the wrong layer or request count')
-    for i, (group_index, tokens, positions) in enumerate(work):
+    for i, (group_index, tokens, positions, store_key) in enumerate(work):
         if (list(result.outputs[i].prompt_token_ids) != tokens or result.sample_positions(i) != positions
                 or result.sample_token_ids(i) != [tokens[p] for p in positions]):
             raise ValueError('Dynamic SV capture returned a different prefix or token position')
         states = result.sample(i)[layer]
         if states.shape != (len(positions), hidden_size) or not torch.isfinite(states).all():
             raise ValueError('Dynamic SV capture returned invalid teacher activations')
-        paired_means[group_index].append(states.detach().cpu().float().mean(0))
+        mean_vec = states.detach().cpu().float().mean(0)
+        paired_means[group_index].append(mean_vec)
+        if store_key is not None and teacher_mean_cache is not None:
+            teacher_mean_cache[store_key] = mean_vec
+    for group_index, cached_t in cached_teacher_for_group.items():
+        paired_means[group_index].append(cached_t)
     return paired_means
 
 
-def direction_from_batch(paired_means, *, layer, operator, alpha):
+_PAIR_OPERATORS = ('deficit_slerp', 'spherical_vmf_proto', 'spherical_vmf_axis', 'spherical_vmf_soft_axis')
+
+
+def direction_from_batch(paired_means, *, layer, operator, alpha, prev_direction=None):
     valid = [means for means in paired_means if means is not None]
     differences = [torch.stack(means[:-1]).mean(0) - means[-1] for means in valid]
     summary = {'usable_questions': len(differences), 'raw_direction_norm': 0., 'injected': False}
+    is_pair_op = operator in _PAIR_OPERATORS
     if not differences:
+        if prev_direction is not None:
+            if is_pair_op and isinstance(prev_direction, tuple) and len(prev_direction) == 2:
+                mu_t, mu_s = prev_direction[0].float(), prev_direction[1].float()
+                direction = mu_s - mu_t
+                norm = direction.norm().item()
+                if math.isfinite(norm) and norm >= 1e-8 and alpha:
+                    summary.update(raw_direction_norm=norm, injected=True, fallback_prev_direction=True)
+                    return {layer: (mu_t, mu_s)}, summary
+            elif not is_pair_op and isinstance(prev_direction, torch.Tensor):
+                direction = prev_direction.float()
+                norm = direction.norm().item()
+                if math.isfinite(norm) and norm >= 1e-8 and alpha:
+                    summary.update(raw_direction_norm=norm, injected=True, fallback_prev_direction=True)
+                    return {layer: direction / norm if operator == 'slerp' else direction * alpha}, summary
         return {}, summary
     direction = torch.stack(differences).mean(0)
     norm = direction.norm().item()
@@ -183,9 +361,14 @@ def direction_from_batch(paired_means, *, layer, operator, alpha):
     summary.update(raw_direction_norm=norm, injected=bool(norm >= 1e-8 and alpha))
     if not summary['injected']:
         return {}, summary
-    if operator == 'deficit_slerp':
+    if is_pair_op:
         mu_t = torch.stack([means[-1] for means in valid]).mean(0)
-        return {layer: (mu_t, mu_t + direction)}, summary
+        mu_s = mu_t + direction
+        ut = mu_t / mu_t.norm().clamp_min(1e-8)
+        us = mu_s / mu_s.norm().clamp_min(1e-8)
+        cos_ts = max(-1.0, min(1.0, float(torch.dot(ut, us).item())))
+        summary['prototype_angle_deg'] = round(math.degrees(math.acos(cos_ts)), 3)
+        return {layer: (mu_t, mu_s)}, summary
     return {layer: direction / norm if operator == 'slerp' else direction * alpha}, summary
 
 
@@ -626,6 +809,79 @@ def capture_probe_student_means_multi(engine, teacher_tokenizer, records, *, lay
             else:
                 means[layer][qid] = s_f.mean(0)
     return (means, matched_teacher) if return_teacher_means else means
+
+
+def capture_probe_student_means_open_term(engine, teacher_tokenizer, records, *, layers, hidden_size,
+                                          max_context_len, prefix_tokens=512, closing_tokens=48,
+                                          eos_ids=()):
+    """Capture BOTH Prefix-K opening means and Closing-M termination means in ONE teacher forward pass."""
+    from easysteer.capture import capture
+    from vllm.capture import SelectSpec
+
+    layers = [int(l) for l in layers]
+    eos_set = set(eos_ids)
+    work = []
+    for rec in records:
+        qid = str(rec['question_id'])
+        prompt = prompt_text(teacher_tokenizer, rec['question'], enable_thinking=False)
+        item = encode_answer(teacher_tokenizer, prompt, rec['text'], max_context_len)
+        resp_clean = [tid for tid in item['response_ids'] if tid not in eos_set]
+        rlen = len(resp_clean)
+        if rlen < 1:
+            continue
+        resp_start = len(item['prompt_ids'])
+        tokens = item['input_ids'][: resp_start + rlen]
+        open_k = min(rlen, int(prefix_tokens)) if prefix_tokens else rlen
+        term_k = min(rlen, int(closing_tokens)) if closing_tokens else rlen
+        open_pos = list(range(resp_start, resp_start + open_k))
+        term_pos = list(range(resp_start + rlen - term_k, resp_start + rlen))
+        positions = sorted(set(open_pos) | set(term_pos))
+        pos_to_idx = {p: idx for idx, p in enumerate(positions)}
+        open_idx = [pos_to_idx[p] for p in open_pos]
+        term_idx = [pos_to_idx[p] for p in term_pos]
+        work.append((qid, tokens, positions, open_idx, term_idx))
+    open_means = {layer: {} for layer in layers}
+    term_means = {layer: {} for layer in layers}
+    if not work:
+        return open_means, term_means
+
+    scheduler = engine.llm_engine.vllm_config.scheduler_config
+    budgets = capture_budgets(sum(len(positions) for _, _, positions, _, _ in work),
+                              hidden_size, len(layers), scheduler.max_num_batched_tokens)
+    result = capture(engine, [{'prompt_token_ids': tokens} for _, tokens, _, _, _ in work],
+                     max_tokens=1, layers=layers, dtype='bfloat16', steering=False, seed=42,
+                     repetition_detection=vllm_repetition_detection(),
+                     per_prompt_selects=[SelectSpec(prompt_positions=positions) for _, _, positions, _, _ in work],
+                     **budgets)
+    if list(result.layer_ids) != layers or len(result.outputs) != len(work):
+        raise ValueError('Dynamic SV open+term probe capture returned wrong layers or request count')
+    for i, (qid, tokens, positions, open_idx, term_idx) in enumerate(work):
+        if (list(result.outputs[i].prompt_token_ids) != tokens or result.sample_positions(i) != positions
+                or result.sample_token_ids(i) != [tokens[p] for p in positions]):
+            raise ValueError('Dynamic SV open+term probe capture returned a different prefix or token position')
+        sample = result.sample(i)
+        for layer in layers:
+            states = sample[layer]
+            if states.shape != (len(positions), hidden_size) or not torch.isfinite(states).all():
+                raise ValueError(f'Dynamic SV open+term probe capture returned invalid activations at layer {layer}')
+            s_f = states.detach().cpu().float()
+            open_means[layer][qid] = s_f[open_idx].mean(0)
+            term_means[layer][qid] = s_f[term_idx].mean(0)
+    return open_means, term_means
+
+
+def build_tail_eos_gates(token_ids, eos_ids, *, tail_tokens=64):
+    """Return (is_normal_eos, tail_gates) activating v_term on the last `tail_tokens` (INCLUDING EOS)
+    strictly on trajectories that terminated normally with EOS. Truncated/looping rollouts stay False."""
+    n = len(token_ids)
+    if type(tail_tokens) is not int or tail_tokens < 1:
+        raise ValueError('tail_tokens must be a positive integer')
+    eos_set = set(eos_ids)
+    is_normal_eos = bool(n > 0 and token_ids[-1] in eos_set)
+    if not is_normal_eos:
+        return False, [False] * n
+    t_start = max(0, n - tail_tokens)
+    return True, [pos >= t_start for pos in range(n)]
 
 
 def load_orth_axes_multi(path, *, layers, key='all', expected_sha256=None):

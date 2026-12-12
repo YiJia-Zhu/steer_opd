@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 export GIT_PAGER=cat
+export PYTHONDONTWRITEBYTECODE=1
 
 publication_mode="${1:---push}"
 case "$publication_mode" in
@@ -68,64 +69,34 @@ remote_git() {
     return "$status"
 }
 
-# Start from the remote runner history and remove retired files on updates.
 mkdir -p -- "$project_root/.runtime"
 publication_work=$(mktemp -d "$project_root/.runtime/runner-update.XXXXXXXX")
 trap 'rm -rf -- "$publication_work"' EXIT
-runner_archive="$publication_work/runner.tar"
-opd_data=data/opd/n1024_all_train_seed42_v1
-mapfile -t publication_extras < <(git ls-tree -r --name-only "$research_commit" -- \
-    assets/datasets/.gitkeep assets/models/.gitkeep \
-    "$opd_data/questions_source.json" "$opd_data/train_ids.json" \
-    "$opd_data/README.txt" "$opd_data/LICENSE")
-printf '%s\n' '生成公开版文件快照'
-git archive --format=tar --output="$runner_archive" "$research_commit" -- \
-    .gitignore src scripts runtime configs assets/metadata/Qwen3.5-35B-A3B \
-    ref/easysteer_runtime/manifest.json ref/implementation_sources/rethinking_comparison.json \
-    "${publication_extras[@]}"
+
+export_dir="$publication_work/export"
+printf '%s\n' '生成并校验最小脱敏 runner 快照'
+python3 "$project_root/scripts/privacy/export_runner.py" "$research_commit" "$export_dir"
 
 runner_checkout="$publication_work/runner"
 remote_git '获取公开版 main' clone --progress --depth=1 --no-tags --filter=blob:none \
     --no-checkout --single-branch --branch main "$runner_push_url" "$runner_checkout"
-# The archive replaces the whole tree, so the old checkout and its blobs are unnecessary.
+# Replace the entire working tree with the verified sanitized export.
 git -C "$runner_checkout" read-tree --empty
-tar -xf "$runner_archive" -C "$runner_checkout" \
-    --exclude='scripts/migrate_to_186.sh' \
-    --exclude='scripts/backup_static_sv.sh' \
-    --exclude='scripts/migrate_ablation_outputs.py' \
-    --exclude='scripts/register_ablation_artifacts.py' \
-    --exclude='scripts/validate_package.py'
-cat > "$runner_checkout/README.md" <<'README'
-# Steering-assisted OPD Runner
-
-项目使用 Python 3.12。激活提取和教师评分使用 EasySteer，OPD 训练使用独立的 veRL 环境。按本机 NVIDIA 驱动选择兼容的 PyTorch、vLLM 和 CUDA 工具链。EasySteer 的固定版本见[源码清单](ref/easysteer_runtime/manifest.json)。
-
-在[配置模板](configs/ablation.json)中设置 EasySteer 解释器及本地模型、数据路径。CPU 编排和训练解释器可用 `STEER_OPD_PYTHON` 指定。
-
-准备好环境和所需数据后，运行 `bash scripts/run_ablation.sh --check` 预览配置。
-README
-
+cp -a "$export_dir/." "$runner_checkout/"
 git -C "$runner_checkout" add -A
-python3 - "$runner_checkout" <<'PY'
+
+python3 - "$export_dir" "$runner_checkout" <<'PY'
 from pathlib import Path
-import re
 import subprocess
 import sys
 
-root = Path(sys.argv[1])
-listing = subprocess.check_output(['git', '-C', str(root), 'ls-files', '-z'])
-sensitive_suffixes = {'.md', '.pdf', '.pem', '.key', '.log', '.pt', '.safetensors'}
-credential_pattern = re.compile(
-    rb'-----BEGIN (?:OPENSSH|RSA|EC|DSA|ENCRYPTED) PRIVATE KEY-----'
-    rb'|gh[pours]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{35,}'
-)
-paths = [root / item.decode() for item in listing.split(b'\0') if item]
-for path in paths:
-    blocked_suffix = path.suffix.lower() in sensitive_suffixes and path != root / 'README.md'
-    blocked = path.is_symlink() or blocked_suffix or path.name.startswith('.env')
-    if blocked or credential_pattern.search(path.read_bytes()):
-        raise SystemExit(f'公开版含需要审查的文件 {path.relative_to(root)}')
-print(f'公开版文件检查通过，共 {len(paths)} 个文件')
+source, checkout = map(Path, sys.argv[1:])
+expected = {path.relative_to(source).as_posix() for path in source.rglob("*") if path.is_file()}
+files = subprocess.check_output(["git", "-C", str(checkout), "ls-files", "-z"])
+actual = {item for item in files.decode().split("\0") if item}
+if expected != actual:
+    raise SystemExit("Runner 暂存文件清单与脱敏导出不一致")
+print(f"Runner 暂存校验通过，共 {len(actual)} 个文件")
 PY
 
 if git -C "$runner_checkout" diff --cached --quiet; then
@@ -134,9 +105,9 @@ elif [[ "$publication_mode" == --check ]]; then
     git -C "$runner_checkout" diff --cached --name-status --no-renames
 else
     git -C "$runner_checkout" \
-        -c user.name="$(git config user.name)" \
-        -c user.email="$(git config user.email)" \
-        commit --quiet -m 'Update runner'
+        -c user.name='Runner Release' \
+        -c user.email='YiJia-Zhu@users.noreply.github.com' \
+        commit --quiet -m 'Publish sanitized runtime'
 fi
 
 if [[ "$publication_mode" == --push ]]; then

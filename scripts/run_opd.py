@@ -74,15 +74,30 @@ def validate_config(config):
     if method == 'vanilla' and steering != {'alpha': 0}:
         raise ValueError('Vanilla uses an unsteered teacher (alpha=0)')
     if method == 'dynamic':
+        if not isinstance(steering, dict):
+            raise ValueError('Dynamic steering must be a JSON object')
+        steering.setdefault('operator', 'slerp')
+        steering.setdefault('alpha', 0.1)
+        steering.setdefault('teacher_layer', 35)
+        steering.setdefault('sv_max_context_len', 24575)
+        steering.setdefault('inbatch_positive_only', True)
+        steering.setdefault('prefix_tokens', 512)
+        steering.setdefault('apply_prefix_tokens', 512)
         required = {'operator', 'alpha', 'teacher_layer', 'sv_max_context_len'}
-        optional = {'probe_set', 'probe_teacher_pools', 'ema_beta', 'prefix_tokens', 'teacher_layers', 'layer_alphas',
+        optional = {'inbatch_positive_only', 'apply_positive_only', 'probe_set', 'probe_teacher_pools', 'ema_beta', 'prefix_tokens', 'teacher_layers', 'layer_alphas',
                     'apply_prefix_tokens', 'apply_low_entropy_quantile', 'protect_math_tokens', 'orth_axes',
                     'zeroleak_gamma', 'tangent_gamma', 'tangent_err_floor', 'per_question',
                     'student_sv_path', 'student_layer', 'student_alpha',
                     'frozen_bank', 'variant', 'disc_alpha', 'eqdepth_disc_bank', 'disc_min_position',
-                    'style_anchor_coef'}
+                    'style_anchor_coef',
+                    'term_teacher_pools', 'term_closing_tokens', 'term_apply_tokens', 'term_alpha', 'term_operator',
+                    'ht_tau'}
         if not required <= steering.keys() <= required | optional:
             raise ValueError('Dynamic steering requires the operator, alpha, layer and capture context')
+        if type(steering['inbatch_positive_only']) is not bool:
+            raise ValueError('steering.inbatch_positive_only must be a JSON boolean')
+        if 'apply_positive_only' in steering and type(steering['apply_positive_only']) is not bool:
+            raise ValueError('steering.apply_positive_only must be a JSON boolean')
         if ('probe_set' in steering) != ('probe_teacher_pools' in steering):
             raise ValueError('Dynamic probe mode requires both steering.probe_set and steering.probe_teacher_pools')
         if 'probe_set' in steering:
@@ -189,6 +204,27 @@ def validate_config(config):
             sac = steering['style_anchor_coef']
             if type(sac) not in (int, float) or not float(sac) > 0.0:
                 raise ValueError('steering.style_anchor_coef must be a positive number')
+        if any(k in steering and steering[k] is not None for k in ('term_teacher_pools', 'term_alpha', 'term_closing_tokens', 'term_apply_tokens', 'term_operator')):
+            if 'probe_set' not in steering:
+                raise ValueError('Dual-SV termination steering requires probe mode (steering.probe_set)')
+            if not isinstance(steering.get('term_teacher_pools'), str) or not steering['term_teacher_pools'].strip():
+                raise ValueError('steering.term_teacher_pools must be a nonempty path')
+            ta = steering.get('term_alpha')
+            if type(ta) not in (int, float) or not 0.0 < float(ta) <= 1.0:
+                raise ValueError('steering.term_alpha must lie in (0, 1]')
+            for k_int in ('term_closing_tokens', 'term_apply_tokens'):
+                if k_int in steering and steering[k_int] is not None:
+                    v_int = steering[k_int]
+                    if type(v_int) is not int or v_int < 1:
+                        raise ValueError(f'steering.{k_int} must be a positive integer')
+            if steering.get('term_operator') is not None and steering['term_operator'] not in ('slerp', 'deficit_slerp'):
+                raise ValueError('steering.term_operator must be slerp or deficit_slerp')
+        if 'ht_tau' in steering and steering['ht_tau'] is not None:
+            ht = steering['ht_tau']
+            if type(ht) not in (int, float) or not float(ht) > 0.0:
+                raise ValueError('steering.ht_tau must be a positive number')
+            if any(steering.get(k) is not None for k in ('apply_low_entropy_quantile', 'zeroleak_gamma', 'tangent_gamma', 'term_alpha')):
+                raise ValueError('steering.ht_tau cannot be combined with entropy gates, zeroleak/tangent, or term steering')
         if 'teacher_reference_rollouts' in config:
             path = config['teacher_reference_rollouts']
             if not isinstance(path, str) or not path.strip():
@@ -292,6 +328,17 @@ def training_arguments(config, mode, *, experiment, bank=None):
             flags['sv-disc-min-position'] = steering['disc_min_position']
         if steering.get('style_anchor_coef') is not None:
             flags['sv-style-anchor-coef'] = steering['style_anchor_coef']
+        if steering.get('term_teacher_pools') is not None:
+            flags['sv-term-teacher-pools'] = steering['term_teacher_pools']
+            flags['sv-term-alpha'] = steering['term_alpha']
+            if steering.get('term_closing_tokens') is not None:
+                flags['sv-term-closing-tokens'] = steering['term_closing_tokens']
+            if steering.get('term_apply_tokens') is not None:
+                flags['sv-term-apply-tokens'] = steering['term_apply_tokens']
+            if steering.get('term_operator') is not None:
+                flags['sv-term-operator'] = steering['term_operator']
+        if steering.get('ht_tau') is not None:
+            flags['sv-ht-tau'] = steering['ht_tau']
     argv = [mode]
     for flag, value in flags.items():
         if value is not None:
@@ -304,6 +351,8 @@ def training_arguments(config, mode, *, experiment, bank=None):
         'split-a100-rollout': gpu.get('split_a100_rollout', False),
         'sv-protect-math-tokens': method == 'dynamic' and bool(steering.get('protect_math_tokens', False)),
         'sv-per-question': method == 'dynamic' and bool(steering.get('per_question', False)),
+        'no-sv-inbatch-positive-only': method == 'dynamic' and (steering.get('inbatch_positive_only', True) is False),
+        'sv-apply-positive-only': method == 'dynamic' and bool(steering.get('apply_positive_only', False)),
         'mask-repetitive-suffix': method in ('dynamic', 'vanilla') and bool(training.get('mask_repetitive_suffix', False)),
     }
     argv.extend(f'--{flag}' for flag, enabled in switches.items() if enabled)

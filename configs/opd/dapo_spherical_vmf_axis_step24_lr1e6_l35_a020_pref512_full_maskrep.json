@@ -1,0 +1,58 @@
+{
+  "method": "dynamic",
+  "schedule": "formal",
+  "run_name": "formal_dapo_spherical_vmf_axis_step24_lr1e6_l35_a020_pref512_full_maskrep_16k_gpu0_v1",
+  "train_output_root": "outputs",
+  "student": "assets/models/Qwen3-4B",
+  "teacher": "assets/models/Qwen3.5-35B-A3B",
+  "tokenizer_paths": {
+    "student": "assets/models/Qwen3-4B",
+    "teacher": "assets/metadata/Qwen3.5-35B-A3B"
+  },
+  "input_data_dir": "data/opd/dapo_n1024_all_train_v1",
+  "retention_policy": "minimal_v1",
+  "gpu": {
+    "ids": [0],
+    "profile": "single-gpu-shared",
+    "split_a100_rollout": false,
+    "teacher_memory": 0.85,
+    "rollout_memory": 0.72,
+    "wait_seconds": 43200
+  },
+  "training": {
+    "loss": "traditional_opd",
+    "learning_rate": 1e-6,
+    "lr_scheduler": "constant",
+    "mask_repetitive_suffix": true,
+    "total_steps": 24,
+    "batch_size": 32,
+    "rollouts_per_question": 4,
+    "seed": 42
+  },
+  "student_sampling": {
+    "temperature": 0.7,
+    "top_p": 0.8,
+    "top_k": 20,
+    "presence_penalty": 0.0,
+    "max_response_tokens": 16384
+  },
+  "teacher_scoring": {"max_context_tokens": 24576},
+  "overlap_metrics": true,
+  "steering": {
+    "operator": "spherical_vmf_axis",
+    "alpha": 0.2,
+    "teacher_layer": 35,
+    "sv_max_context_len": 24575,
+    "inbatch_positive_only": true,
+    "prefix_tokens": 512,
+    "apply_prefix_tokens": null
+  },
+  "evaluation": {
+    "max_response_tokens": 16384,
+    "before_training": true,
+    "every": 24,
+    "benchmarks": {"MATH-500": 500, "AIME2025": 30},
+    "samples_per_question": 1
+  },
+  "checkpoint": {"archive_every": 8, "retention": "all_models_latest_state_v1"}
+}

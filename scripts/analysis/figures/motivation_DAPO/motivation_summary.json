@@ -13,7 +13,7 @@
       "layer": 35,
       "prefix_tokens": 512,
       "operator": "deficit_slerp",
-      "alpha": 0.22,
+      "alpha": 0.2,
       "low_entropy_quantile": null
     },
     "naive_slerp": {
@@ -36,10 +36,10 @@
     "trajectory_index": 364,
     "question_id": "dapo-11ea79d81e9d41efe72f8f0d",
     "rho_vanilla": 0.6027,
-    "rho_deficitslerp_022": 0.7037,
+    "rho_deficitslerp_020": 0.6995,
     "low_entropy_mae_vanilla": 0.2559,
     "low_entropy_mae_v4_1b": 0.2043,
-    "low_entropy_mae_deficitslerp_022": 0.0553
+    "low_entropy_mae_deficitslerp_020": 0.0629
   },
   "fig2_representation_orthogonality": {
     "files": [
@@ -93,17 +93,17 @@
       "/data/8T/xgr/zyj/steer_opd/scripts/analysis/figures/motivation_DAPO/fig3_dual_symptoms_and_collapse.png",
       "/data/8T/xgr/zyj/steer_opd/scripts/analysis/figures/motivation_DAPO/fig3_dual_symptoms_and_collapse.pdf"
     ],
-    "decile_gap_reduction_pct_deficitslerp_022": [
-      63.931,
-      42.838,
-      32.466,
-      24.367,
-      22.72,
-      18.113,
-      16.603,
-      13.069,
-      9.287,
-      4.561
+    "decile_gap_reduction_pct_deficitslerp_020": [
+      60.611,
+      40.144,
+      30.545,
+      22.572,
+      21.174,
+      16.971,
+      15.687,
+      12.389,
+      8.806,
+      4.38
     ],
     "decile_gap_reduction_pct_v4_1b_005_q80": [
       18.894,
@@ -135,11 +135,11 @@
       "Framing Text (Low-H Style)": -0.0681,
       "Pseudo-Reflect (Wait / Altern.)": 0.2813
     },
-    "token_role_mean_deficitslerp_022_advantage": {
-      "Conclude (Tail Closing)": -0.4782,
-      "Math Symbols (Digits / Ops)": -0.0411,
-      "Framing Text (Low-H Style)": -0.0517,
-      "Pseudo-Reflect (Wait / Altern.)": 0.2888
+    "token_role_mean_deficitslerp_020_advantage": {
+      "Conclude (Tail Closing)": -0.4778,
+      "Math Symbols (Digits / Ops)": -0.0414,
+      "Framing Text (Low-H Style)": -0.0527,
+      "Pseudo-Reflect (Wait / Altern.)": 0.2872
     },
     "token_role_counts": {
       "Conclude (Tail Closing)": 2101,
@@ -156,56 +156,85 @@
     "normal_eos_trajectories": 433,
     "correct_count": 234,
     "wrong_count": 199,
-    "theref_so_selectivity_ratio": {
-      "V4-1b (L35 open)": 2.43,
-      "Dual-SV (L35 + $v_{\\mathrm{term}}$)": 10.13,
-      "Dual-SV (L31+35 + $v_{\\mathrm{term}}$)": 8.45
+    "counts": {
+      "p_thf": 125,
+      "n_thf": 83,
+      "p_boxh": 1023,
+      "n_boxh": 870,
+      "p_l32h": 1012,
+      "n_l32h": 516,
+      "p_eos": 234,
+      "n_eos": 199,
+      "wait_pos": 33,
+      "wait_neg": 146,
+      "wait_all": 179
     },
-    "inverted_tail32_hih_gap_reduction_pct": 39.64,
+    "inverted_tail32_hih_gap_reduction_pct": 25.48,
     "stats_by_condition": {
       "Vanilla": {
         "p_thf": -1.2077,
         "n_thf": -0.4878,
+        "p_boxh": -0.4254,
+        "n_boxh": -0.4338,
         "p_l32h": -0.7189,
         "n_l32h": -0.5112,
         "p_eos": -0.0215,
         "n_eos": -0.0381,
-        "wait_all": 0.2813,
         "wait_pos": 0.5014,
-        "wait_neg": 0.2315
+        "wait_neg": 0.2315,
+        "wait_all": 0.2813
       },
-      "V4-1b (L35 open)": {
+      "DeficitSlerp 0.05 (no gate, open)": {
+        "p_thf": -1.1998,
+        "n_thf": -0.485,
+        "p_boxh": -0.4255,
+        "n_boxh": -0.4341,
+        "p_l32h": -0.7155,
+        "n_l32h": -0.5092,
+        "p_eos": -0.0203,
+        "n_eos": -0.0377,
+        "wait_pos": 0.5028,
+        "wait_neg": 0.2326,
+        "wait_all": 0.2824
+      },
+      "V4-1b ($q_{0.80}$ 0.05, open)": {
         "p_thf": -1.1734,
         "n_thf": -0.4737,
+        "p_boxh": -0.3993,
+        "n_boxh": -0.3874,
         "p_l32h": -0.6979,
         "n_l32h": -0.4967,
         "p_eos": -0.0231,
         "n_eos": -0.0405,
-        "wait_all": 0.2857,
         "wait_pos": 0.5028,
-        "wait_neg": 0.2366
+        "wait_neg": 0.2366,
+        "wait_all": 0.2857
       },
-      "Dual-SV (L35 + $v_{\\mathrm{term}}$)": {
+      "Gate-Free Dual-SV (Def0.10 + $v_{\\mathrm{term}}$)": {
+        "p_thf": -1.0824,
+        "n_thf": -0.4766,
+        "p_boxh": -0.3059,
+        "n_boxh": -0.3229,
+        "p_l32h": -0.5655,
+        "n_l32h": -0.4104,
+        "p_eos": -0.0015,
+        "n_eos": -0.0161,
+        "wait_pos": 0.5037,
+        "wait_neg": 0.2337,
+        "wait_all": 0.2835
+      },
+      "Gated Dual-SV ($q_{0.80}$ + $v_{\\mathrm{term}}$)": {
         "p_thf": -1.0818,
         "n_thf": -0.4754,
+        "p_boxh": -0.306,
+        "n_boxh": -0.3212,
         "p_l32h": -0.5642,
         "n_l32h": -0.4094,
         "p_eos": -0.0025,
         "n_eos": -0.0172,
-        "wait_all": 0.2845,
         "wait_pos": 0.5029,
-        "wait_neg": 0.2351
-      },
-      "Dual-SV (L31+35 + $v_{\\mathrm{term}}$)": {
-        "p_thf": -1.1182,
-        "n_thf": -0.4772,
-        "p_l32h": -0.5094,
-        "n_l32h": -0.3841,
-        "p_eos": 0.0032,
-        "n_eos": -0.0119,
-        "wait_all": 0.2989,
-        "wait_pos": 0.5112,
-        "wait_neg": 0.2509
+        "wait_neg": 0.2351,
+        "wait_all": 0.2845
       }
     }
   }

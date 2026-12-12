@@ -404,6 +404,7 @@ def verl_overrides(plan):
         overrides.update({
             'actor_rollout_ref.rollout.data_parallel_size': 1,
             'actor_rollout_ref.rollout.enforce_eager': True,
+            'actor_rollout_ref.actor.optim.override_optimizer_config': {'foreach': False},
         })
     if s.get('student_vllm_runner') is not None:
         overrides['ray_kwargs.ray_init.runtime_env.env_vars.VLLM_USE_V2_MODEL_RUNNER'] = (

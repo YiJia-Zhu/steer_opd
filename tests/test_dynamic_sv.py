@@ -919,6 +919,100 @@ def test_v5_7_online_equal_depth_openclose_2d_pools(dynamic_src, monkeypatch, tm
     assert p57['settings']['mask_repetitive_suffix'] is True
 
 
+def test_inbatch_positive_only_default_and_teacher_cache(dynamic_src, monkeypatch, tmp_path):
+    dynamic = module(dynamic_src, 'dynamic_sv')
+    wire = module(dynamic_src, 'scoring_request')
+
+    # 1. DAPO input_data_dir auto-resolves saved DAPO teacher rollouts when present
+    if (ROOT / dynamic.DEFAULT_DAPO_REFERENCE_ROLLOUTS).is_file():
+        assert dynamic.reference_rollout_path(
+            {'input_data_dir': 'data/opd/dapo_n1024_all_train_v1'}, None
+        ) == dynamic.DEFAULT_DAPO_REFERENCE_ROLLOUTS
+
+    # 2. Positive flags round-trip through scoring_request
+    request = packet()
+    for i, item in enumerate(request['rows']):
+        item['source']['dynamic_sv_step'] = 1
+        item['source']['sv_student_positive'] = (i % 2 == 0)
+        item['source']['sv_student_normal_eos'] = True
+        item['source']['sv_teacher_positive'] = True
+    written = wire.write_request(tmp_path, request)
+    _, t_rows = wire.read_native_request(tmp_path, written['request_id'], 'plan42', 'teacher')
+    assert [r['sv_student_positive'] for r in t_rows] == [i % 2 == 0 for i in range(len(t_rows))]
+    assert all(r['sv_student_normal_eos'] is True and r['sv_teacher_positive'] is True for r in t_rows)
+
+    # 3. capture_answer_means(positive_only=True) pools ONLY S+ & T+, caches teacher vector, and falls back on 0-S+
+    g_pos = [
+        {'question_id': 'q1', 'question': '题1', 'source_token_ids': [1], 'sv_student_positive': True, 'sv_student_normal_eos': True, 'sv_teacher_positive': True},
+        {'question_id': 'q1', 'question': '题1', 'source_token_ids': [2], 'sv_student_positive': False, 'sv_student_normal_eos': True, 'sv_teacher_positive': True},
+    ]
+    g_no_pos = [
+        {'question_id': 'q2', 'question': '题2', 'source_token_ids': [3], 'sv_student_positive': False, 'sv_student_normal_eos': True, 'sv_teacher_positive': True},
+    ]
+    g_bad_t = [
+        {'question_id': 'q3', 'question': '题3', 'source_token_ids': [4], 'sv_student_positive': True, 'sv_student_normal_eos': True, 'sv_teacher_positive': False},
+    ]
+
+    class TeacherTokenizer:
+        def apply_chat_template(self, messages, **kwargs):
+            return 'P:'
+
+        def __call__(self, text, **kwargs):
+            return {'input_ids': [ord(c) for c in text], 'offset_mapping': [(i, i + 1) for i in range(len(text))]}
+
+    student = NS(batch_decode=lambda rows, **kw: [f'{r[0]}x' for r in rows])
+    engine = NS(llm_engine=NS(vllm_config=NS(scheduler_config=NS(max_num_batched_tokens=100))))
+    captured_prompts = []
+
+    def capture(llm, prompts, **opts):
+        captured_prompts.append([bytes(p['prompt_token_ids']).decode() for p in prompts])
+        tokens = [p['prompt_token_ids'] for p in prompts]
+        return NS(
+            layer_ids=[35],
+            outputs=[NS(prompt_token_ids=p) for p in tokens],
+            sample_positions=lambda i: opts['per_prompt_selects'][i].prompt_positions,
+            sample_token_ids=lambda i: [tokens[i][p] for p in opts['per_prompt_selects'][i].prompt_positions],
+            sample=lambda i: {35: torch.tensor([[float(tokens[i][2]), 1.0], [float(tokens[i][2]), 3.0]], dtype=torch.bfloat16)},
+        )
+
+    fake_module(monkeypatch, 'easysteer.capture', capture=capture)
+    fake_module(monkeypatch, 'vllm.capture', SelectSpec=NS)
+    t_cache = {}
+    paired1 = dynamic.capture_answer_means(
+        engine, TeacherTokenizer(), student, [g_pos, g_no_pos, g_bad_t], ['T1', 'T2', 'T3'],
+        layer=35, hidden_size=2, max_context_len=16, prefix_tokens=2,
+        positive_only=True, teacher_mean_cache=t_cache,
+    )
+    assert captured_prompts[-1] == ['P:1x', 'P:T1']
+    assert paired1[0] is not None and len(paired1[0]) == 2 and paired1[1] is None and paired1[2] is None
+    assert ('q1', 35, 2) in t_cache
+
+    # Second call reuses cached teacher mean for q1 without sending P:T1 to GPU!
+    paired2 = dynamic.capture_answer_means(
+        engine, TeacherTokenizer(), student, [g_pos], ['T1'],
+        layer=35, hidden_size=2, max_context_len=16, prefix_tokens=2,
+        positive_only=True, teacher_mean_cache=t_cache,
+    )
+    assert captured_prompts[-1] == ['P:1x']
+    torch.testing.assert_close(paired2[0][-1], paired1[0][-1])
+
+    # Fallback when 0 questions have sv_student_positive -> falls back to sv_student_normal_eos
+    paired_fb = dynamic.capture_answer_means(
+        engine, TeacherTokenizer(), student, [g_no_pos], ['T2'],
+        layer=35, hidden_size=2, max_context_len=16, prefix_tokens=2,
+        positive_only=True, teacher_mean_cache=t_cache,
+    )
+    assert captured_prompts[-1] == ['P:3x', 'P:T2']
+    assert paired_fb[0] is not None
+
+    # direction_from_batch falls back cleanly to prev_direction when 0 usable questions
+    prev = torch.tensor([3.0, 4.0])
+    vecs, summary = dynamic.direction_from_batch([None, None], layer=35, operator='slerp', alpha=0.1, prev_direction=prev)
+    assert summary['injected'] is True and summary['fallback_prev_direction'] is True
+    torch.testing.assert_close(vecs[35], torch.tensor([0.6, 0.8]))
+
+
+
 
 
 

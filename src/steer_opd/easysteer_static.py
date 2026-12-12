@@ -12,9 +12,30 @@ from contextlib import nullcontext
 
 import torch
 
-from steer_opd.easysteer_plugin import ALGORITHM, DEFICIT_SLERP_ALGORITHM, NORM_ADD_ALGORITHM, register
+from steer_opd.easysteer_plugin import (
+    ALGORITHM,
+    BRIDGE2_DEFICIT_SLERP_ALGORITHM,
+    BRIDGE_DEFICIT_SLERP_ALGORITHM,
+    DEFICIT_SLERP_ALGORITHM,
+    NORM_ADD_ALGORITHM,
+    SPHERICAL_VMF_AXIS_ALGORITHM,
+    SPHERICAL_VMF_PROTO_ALGORITHM,
+    SPHERICAL_VMF_SOFT_AXIS_ALGORITHM,
+    UNIT_DEFICIT_SLERP_ALGORITHM,
+    register,
+)
 from steer_opd.operators import validate_operator
 from steer_opd.static_masks import selector_for_predictions
+
+_CONCEPT_PAIR_ALGOS = {
+    "deficit_slerp": DEFICIT_SLERP_ALGORITHM,
+    "unit_deficit_slerp": UNIT_DEFICIT_SLERP_ALGORITHM,
+    "bridge_deficit_slerp": BRIDGE_DEFICIT_SLERP_ALGORITHM,
+    "bridge2_deficit_slerp": BRIDGE2_DEFICIT_SLERP_ALGORITHM,
+    "spherical_vmf_proto": SPHERICAL_VMF_PROTO_ALGORITHM,
+    "spherical_vmf_axis": SPHERICAL_VMF_AXIS_ALGORITHM,
+    "spherical_vmf_soft_axis": SPHERICAL_VMF_SOFT_AXIS_ALGORITHM,
+}
 
 
 def require_easysteer():
@@ -34,12 +55,12 @@ def require_easysteer_gpu(max_gpus=1):
 def build_spec(row, gates, vectors, *, operator="slerp", alpha=0.1, mode="fixed_prefix"):
     if operator == "norm_add":
         validate_operator("additive", alpha)
-    elif operator == "deficit_slerp":
+    elif operator in _CONCEPT_PAIR_ALGOS:
         validate_operator("slerp", alpha)
     else:
         validate_operator(operator, alpha if operator == "slerp" else 1.0)
     # The unsteered tail needs neither a selector nor direction materialization.
-    if operator in ("slerp", "norm_add", "deficit_slerp") and alpha == 0:
+    if (operator in ("slerp", "norm_add") or operator in _CONCEPT_PAIR_ALGOS) and alpha == 0:
         return False
     clause = selector_for_predictions(row, gates, mode=mode)
     if clause is None:
@@ -47,7 +68,7 @@ def build_spec(row, gates, vectors, *, operator="slerp", alpha=0.1, mode="fixed_
     require_easysteer()
     from vllm.model_hooks.steering.api import ApplySpec, SteeringSpec, VectorSpec
     from vllm.model_hooks.steering.payloads import ConceptPair, DirectionVector
-    if operator == "deficit_slerp":
+    if operator in _CONCEPT_PAIR_ALGOS:
         h1 = {layer: pair[0] for layer, pair in vectors.items()}
         h2 = {layer: pair[1] for layer, pair in vectors.items()}
         active = {layer for layer in vectors if bool(torch.count_nonzero(h2[layer] - h1[layer]))}
@@ -56,7 +77,7 @@ def build_spec(row, gates, vectors, *, operator="slerp", alpha=0.1, mode="fixed_
         payload = ConceptPair(h1={l: h1[l] for l in active}, h2={l: h2[l] for l in active})
         return SteeringSpec(vectors=[VectorSpec(
             data=payload, layers=sorted(active),
-            algorithm=DEFICIT_SLERP_ALGORITHM,
+            algorithm=_CONCEPT_PAIR_ALGOS[operator],
             scale=alpha, normalize=False,
             apply=ApplySpec(**clause), name=f"static-{row.get('key', row['id'])}")])
     vectors = {layer: value for layer, value in vectors.items() if bool(torch.count_nonzero(value))}
@@ -83,16 +104,16 @@ def build_multi_spec(row, components, *, mode="fixed_prefix"):
     for tag, gates, vectors, operator, alpha in components:
         if operator == "norm_add":
             validate_operator("additive", alpha)
-        elif operator == "deficit_slerp":
+        elif operator in _CONCEPT_PAIR_ALGOS:
             validate_operator("slerp", alpha)
         else:
             validate_operator(operator, alpha if operator == "slerp" else 1.0)
-        if operator in ("slerp", "norm_add", "deficit_slerp") and alpha == 0:
+        if (operator in ("slerp", "norm_add") or operator in _CONCEPT_PAIR_ALGOS) and alpha == 0:
             continue
         clause = selector_for_predictions(row, gates, mode=mode)
         if clause is None:
             continue
-        if operator == "deficit_slerp":
+        if operator in _CONCEPT_PAIR_ALGOS:
             h1 = {layer: pair[0] for layer, pair in vectors.items()}
             h2 = {layer: pair[1] for layer, pair in vectors.items()}
             active = {layer for layer in vectors if bool(torch.count_nonzero(h2[layer] - h1[layer]))}
@@ -101,7 +122,7 @@ def build_multi_spec(row, components, *, mode="fixed_prefix"):
             payload = ConceptPair(h1={l: h1[l] for l in active}, h2={l: h2[l] for l in active})
             built.append(VectorSpec(
                 data=payload, layers=sorted(active),
-                algorithm=DEFICIT_SLERP_ALGORITHM,
+                algorithm=_CONCEPT_PAIR_ALGOS[operator],
                 scale=alpha, normalize=False,
                 apply=ApplySpec(**clause), name=f"{tag}-{row.get('key', row['id'])}"))
         else:
@@ -135,7 +156,11 @@ def engine_options(*,batch_invariant=False,multi_vector=False):
     # that process can deadlock in the V2 runner's pinned-memory torch.zeros.
     os.environ['VLLM_WORKER_MULTIPROC_METHOD']='spawn'
     os.environ['VLLM_BATCH_INVARIANT']='1' if batch_invariant else '0'
-    opts = {"enable_steer_vector":True,"steer_algorithms": ["direct", ALGORITHM, NORM_ADD_ALGORITHM, DEFICIT_SLERP_ALGORITHM], "steer_graph_mode": "split",
+    opts = {"enable_steer_vector":True,"steer_algorithms": [
+        "direct", ALGORITHM, NORM_ADD_ALGORITHM, DEFICIT_SLERP_ALGORITHM,
+        UNIT_DEFICIT_SLERP_ALGORITHM, BRIDGE_DEFICIT_SLERP_ALGORITHM, BRIDGE2_DEFICIT_SLERP_ALGORITHM,
+        SPHERICAL_VMF_PROTO_ALGORITHM, SPHERICAL_VMF_AXIS_ALGORITHM, SPHERICAL_VMF_SOFT_AXIS_ALGORITHM,
+    ], "steer_graph_mode": "split",
             "enable_prefix_caching": False}
     if multi_vector:
         opts["steer_multi_vector"] = True
