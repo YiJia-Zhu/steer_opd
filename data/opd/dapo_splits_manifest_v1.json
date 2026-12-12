@@ -105,50 +105,6 @@
         "teacher_mean_tokens": 4550.14
       }
     },
-    "train_1024": {
-      "range": [
-        2048,
-        3072
-      ],
-      "path": "data/opd/dapo_n1024_all_train_v1",
-      "questions": 1024,
-      "questions_sha256": "4a59830caa781e10fcb5c1996840726674e474a32834f85f68cde178a4250678",
-      "train_ids_sha256": "4ec648a594ed60f6d64949e825dce620d4cdb40c7662f9ec6e44bd77bfe9d620",
-      "stats": {
-        "count": 1024,
-        "teacher_normal_stop": 988,
-        "teacher_normal_stop_rate": 0.964844,
-        "teacher_correct": 897,
-        "teacher_correct_and_stop": 874,
-        "teacher_correct_and_stop_rate": 0.853516,
-        "teacher_repeated": 33,
-        "teacher_repeated_rate": 0.032227,
-        "teacher_length": 3,
-        "teacher_mean_tokens": 4712.9
-      }
-    },
-    "train_4096": {
-      "range": [
-        2048,
-        6144
-      ],
-      "path": "data/opd/dapo_n4096_all_train_v1",
-      "questions": 4096,
-      "questions_sha256": "434b7414bcdd92b45930e35175a6a61efe59bb45803d1f26fea03779306de21d",
-      "train_ids_sha256": "68ea722137e61faaddc8856ee9fe55147c949116e9a46c610ea631d1ef599ec8",
-      "stats": {
-        "count": 4096,
-        "teacher_normal_stop": 3959,
-        "teacher_normal_stop_rate": 0.966553,
-        "teacher_correct": 3600,
-        "teacher_correct_and_stop": 3527,
-        "teacher_correct_and_stop_rate": 0.861084,
-        "teacher_repeated": 128,
-        "teacher_repeated_rate": 0.03125,
-        "teacher_length": 9,
-        "teacher_mean_tokens": 4691.7
-      }
-    },
     "train_14336": {
       "range": [
         2048,
@@ -170,6 +126,18 @@
         "teacher_length": 35,
         "teacher_mean_tokens": 4663.67
       }
+    },
+    "train_tpass_12384": {
+      "range": [
+        2048,
+        16384
+      ],
+      "filter": "teacher_correct_and_normal_stop_aligned_to_batch32",
+      "path": "data/opd/dapo_tpass_n12384_all_train_v1",
+      "manifest": "data/opd/dapo_tpass_splits_manifest_v1.json",
+      "questions": 12384,
+      "questions_sha256": "b6c07d564c0715d5d864416cd65389f0fe929e004299b0a9b35747a919d70e70",
+      "train_ids_sha256": "da74f36b692a854a5c302e9e21ca39a7e58bcf7eb8a7a5a8a76ea3743e1d6524"
     }
   }
 }

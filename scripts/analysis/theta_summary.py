@@ -134,14 +134,25 @@ def fork_stats(data):
                 by_case[j][measure + "_" + mode] = val
                 v.append(val)
             values[mode] = np.array(v)
-        for name, sel in [("all", np.ones(28, dtype=bool)), ("disagree", mask)]:
+        trimmed = mask & np.array(
+            [r["index"] not in ("36", "91") for r in decisions[:28]]
+        )
+        for name, sel in [
+            ("all", np.ones(28, dtype=bool)),
+            ("disagree", mask),
+            ("disagree_trimmed", trimmed),
+        ]:
             section = report.setdefault(name, {}).setdefault(measure, {})
             for mode, scores in values.items():
-                section[mode] = dict(
-                    **stats(scores - values["raw"], sel),
-                    wins=int((scores[sel] > 0).sum()),
-                    flips=int(np.sum((scores[sel] > 0) != (values["raw"][sel] > 0))),
-                )
+                section[mode] = stats(scores - values["raw"], sel)
+                section[mode]["vs_axis"] = mean_ci((scores - values["axis"])[sel])
+                if measure != "observed":
+                    section[mode].update(
+                        wins=int((scores[sel] > 0).sum()),
+                        flips=int(
+                            np.sum((scores[sel] > 0) != (values["raw"][sel] > 0))
+                        ),
+                    )
     with (OUT / "forks.csv").open("w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=by_case[0].keys())
         w.writeheader()

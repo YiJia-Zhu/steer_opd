@@ -281,7 +281,7 @@ def _sanitize_string_body(body: str) -> str:
             new_body = new_body.replace(old_s, new_s)
     new_body = new_body.replace("T_Qwen3.5-35B-A3B_S_Qwen3-4B/OpenThoughts3-1.2M/shared/", "default/")
     new_body = new_body.replace("T_Qwen3.5-35B-A3B_S_Qwen3-4B/OpenThoughts3-1.2M/shared", "default")
-    new_body = new_body.replace("n1024_all_train_seed42_v1", "train_pool")
+    new_body = new_body.replace("ot3_n1024_all_train_seed42_v1", "train_pool").replace("n1024_all_train_seed42_v1", "train_pool")
     new_body = new_body.replace("dapo_teacher_16k_pp2_188_seed42", "gen_ext")
     new_body = new_body.replace("steer_opd_easysteer_plugin-*.dist-info", "rt_core_plugin-*.dist-info")
     new_body = new_body.replace("steer_opd_easysteer_plugin-0.1.dist-info", "rt_core_plugin-0.1.dist-info")

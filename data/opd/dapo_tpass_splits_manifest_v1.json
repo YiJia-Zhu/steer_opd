@@ -1,0 +1,32 @@
+{
+  "schema": "dapo_teacher_pass_train_pool_v1",
+  "source_train_pool": "data/opd/dapo_n14336_all_train_v1",
+  "source_train_questions": 14336,
+  "teacher_reference_rollouts": "outputs/step_1_rollout/dapo_teacher_16k_pp2_188_seed42/teacher_rollouts.json",
+  "teacher_reference_sha256": "d9a43777dbc98232969fc20161af1d3b808c221c0f198fbdd0e8aad1166da805",
+  "teacher_model_content_id": "d3a822f338b94cd8ba1cc4e3b2831372d89ca91b30b7396bcbacf46ea05b8a86",
+  "filter_rule": "finish_reason in (None, 'stop') and stop_reason != 'repetition_detected' and graded_correct == True",
+  "total_teacher_passing_in_train_14336": 12394,
+  "batch_alignment_multiple": 32,
+  "kept_questions": 12384,
+  "overflow_passing_count": 10,
+  "overflow_passing_ids": [
+    "dapo-fdf87ce16745b2ebfb4c2d97",
+    "dapo-fdfcf4b4f771da494f55f495",
+    "dapo-fdfdf62e35bedb9fd21750fa",
+    "dapo-fe025a2928dbb06550445c88",
+    "dapo-fe18241807ec3f10526ba869",
+    "dapo-fe1f2930bfc2f15fdb3a8dcb",
+    "dapo-fe2549123513d7ac0038e932",
+    "dapo-fe2817fe063ab48053f32bcc",
+    "dapo-fe29baba07eae864e2c07b17",
+    "dapo-fe32ebd40b4b930910df6696"
+  ],
+  "output_dir": "data/opd/dapo_tpass_n12384_all_train_v1",
+  "questions_sha256": "b6c07d564c0715d5d864416cd65389f0fe929e004299b0a9b35747a919d70e70",
+  "train_ids_sha256": "da74f36b692a854a5c302e9e21ca39a7e58bcf7eb8a7a5a8a76ea3743e1d6524",
+  "zero_overlap_verified_against": [
+    "data/opd/dapo_probe_n1024_v1",
+    "data/opd/dapo_diag_n1024_v1"
+  ]
+}

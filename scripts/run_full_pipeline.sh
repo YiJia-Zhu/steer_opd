@@ -34,7 +34,7 @@ CANDIDATE_TENSOR_FORMAT="${CANDIDATE_TENSOR_FORMAT:-parquet_zstd}" # overlap 产
 # 自动在 step0、每16步及最后一步评测裸学生：MATH-500 500题 + AIME2025 30题，每题1条。
 
 # ==================== 数据、身份与保存位置 ====================
-INPUT_DATA_DIR="${INPUT_DATA_DIR:-}"     # 留空：使用本地 n1024_all_train_seed42_v1；首次 --run 会先在CPU冻结题集，也可 --prepare-data 单独准备。
+INPUT_DATA_DIR="${INPUT_DATA_DIR:-}"     # 留空：使用本地 ot3_n1024_all_train_seed42_v1；首次 --run 会先在CPU冻结题集，也可 --prepare-data 单独准备。
 BASE_QUESTION_SOURCE="${BASE_QUESTION_SOURCE:-}" # 留空：优先本地原1000题 questions_source.json，缺失时只读 output_remote 原1000题。
 # 全部1024题同时用于SV、overlap和OPD；MATH-500/AIME2025用于独立评测，新增24题也排除这两个评测集。
 PARAM_NAME="${PARAM_NAME:-}"             # 留空：按准备超参数自动命名；改参数须用新身份。同参数重跑 --run 自动复用/恢复。

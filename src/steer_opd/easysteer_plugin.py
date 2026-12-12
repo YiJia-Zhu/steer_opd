@@ -4,7 +4,7 @@ The fork's registry and authoring capabilities both need the same name.
 Use split mode: this plugin does not claim a full-graph Slerp kernel.
 """
 
-from steer_opd.operators import slerp, validate_operator
+from steer_opd.operators import slerp, spherical_contraction, spherical_vmf_lda_axis, validate_operator
 
 
 ALGORITHM = "steer_opd_slerp"
@@ -14,8 +14,10 @@ UNIT_DEFICIT_SLERP_ALGORITHM = "steer_opd_unit_deficit_slerp"
 BRIDGE_DEFICIT_SLERP_ALGORITHM = "steer_opd_bridge_deficit_slerp"
 BRIDGE2_DEFICIT_SLERP_ALGORITHM = "steer_opd_bridge2_deficit_slerp"
 SPHERICAL_VMF_PROTO_ALGORITHM = "steer_opd_spherical_vmf_proto"
+SPHERICAL_CONTRACTION_ALGORITHM = "steer_opd_spherical_contraction"
 SPHERICAL_VMF_AXIS_ALGORITHM = "steer_opd_spherical_vmf_axis"
 SPHERICAL_VMF_SOFT_AXIS_ALGORITHM = "steer_opd_spherical_vmf_soft_axis"
+SPHERICAL_VMF_LDA_AXIS_ALGORITHM = "steer_opd_spherical_vmf_lda_axis"
 
 
 def register():
@@ -201,6 +203,14 @@ def register():
                 norm_du = diff_u.norm()
                 if not torch.isfinite(norm_du) or float(norm_du) < 1e-8:
                     return hidden_state
+                if target_mode == "lda_theta_axis":
+                    # Dynamic 1D-LDA kappa is carried by ||h1|| (with h1 = kappa * u_t, h2 = u_s).
+                    dyn_kappa = float(mu_t.norm().item())
+                    if not torch.isfinite(mu_t.norm()) or dyn_kappa <= 0.0:
+                        return hidden_state
+                    return spherical_vmf_lda_axis(hidden_state, mu_t, mu_s, self.alpha, kappa=dyn_kappa)
+                if target_mode == "contraction":
+                    return spherical_contraction(hidden_state, diff_u, self.alpha)
                 # Signed vMF log-odds: positive when h is closer to teacher prototype u_t than student prototype u_s.
                 margin = (u_h * (u_t - u_s)).sum(dim=-1, keepdim=True)
                 p_t = torch.sigmoid(float(kappa) * margin)
@@ -221,11 +231,19 @@ def register():
         target_mode="proto", gate_mode="relu", kappa=30.0,
     )
     _register_spherical_vmf(
+        SPHERICAL_CONTRACTION_ALGORITHM, "_steer_opd_spherical_contraction",
+        target_mode="contraction", gate_mode=None,
+    )
+    _register_spherical_vmf(
         SPHERICAL_VMF_AXIS_ALGORITHM, "_steer_opd_spherical_vmf_axis",
         target_mode="axis", gate_mode="relu", kappa=30.0,
     )
     _register_spherical_vmf(
         SPHERICAL_VMF_SOFT_AXIS_ALGORITHM, "_steer_opd_spherical_vmf_soft_axis",
         target_mode="axis", gate_mode="soft", kappa=30.0,
+    )
+    _register_spherical_vmf(
+        SPHERICAL_VMF_LDA_AXIS_ALGORITHM, "_steer_opd_spherical_vmf_lda_axis",
+        target_mode="lda_theta_axis", gate_mode="relu", kappa=None,
     )
     return True

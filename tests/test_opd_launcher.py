@@ -26,7 +26,7 @@ def test_presets_reach_the_training_plan(method, schedule, tmp_path):
     recipe = json.loads(config.read_text())
     if method == 'dynamic':
         assert recipe['teacher_reference_rollouts'] == 'outputs/step_1_rollout/teacher/teacher_rollouts.json'
-        questions = json.loads((ROOT / 'data/opd/n1024_all_train_seed42_v1/questions_source.json').read_text())
+        questions = json.loads((ROOT / 'data/opd/ot3_n1024_all_train_seed42_v1/questions_source.json').read_text())
         rollouts = tmp_path / 'teacher_rollouts.json'
         rollouts.write_text(json.dumps([{'id': row['id'], 'question': row['question'], 'text': 'Teacher answer',
                                          'model_content_id': 'teacher-content', 'steering': False}
@@ -49,7 +49,7 @@ def test_presets_reach_the_training_plan(method, schedule, tmp_path):
     assert overrides['actor_rollout_ref.rollout.data_parallel_size'] == 1
     assert overrides['actor_rollout_ref.rollout.tensor_model_parallel_size'] == 1
     assert 'student_rollout_exclude_gpus' not in settings
-    assert plan['input_data_dir'] == 'data/opd/n1024_all_train_seed42_v1'
+    assert plan['input_data_dir'] == 'data/opd/ot3_n1024_all_train_seed42_v1'
     expected_steps = 2 if quick else {'vanilla': 32, 'dynamic': 32, 'static': 64}[method]
     assert settings['total_steps'] == overrides['trainer.total_training_steps'] == expected_steps
     assert (settings['train_batch_size'], settings['rollout_n'], settings['max_response_length']) == (32, 4, 16384)
@@ -145,7 +145,7 @@ def test_static_formal_preparation_routes_teacher_and_student(monkeypatch, singl
     if single_gpu:
         assert '--teacher-gpu-id' not in command
         assert prep['param_name'].endswith('_teacher_tp1_single_gpu')
-        assert prep['input_data_dir'] == 'data/opd/n1024_all_train_seed42_v1'
+        assert prep['input_data_dir'] == 'data/opd/ot3_n1024_all_train_seed42_v1'
     else:
         assert command[command.index('--teacher-gpu-id') + 1] == '0'
         assert prep['param_name'].endswith('_teacher_tp1')
@@ -188,7 +188,7 @@ def test_split_rollout_wires_into_pinned_verl_configuration(tmp_path):
     from steer_opd.training.verl_entry import compose_verl
 
     preset = json.loads((ROOT / 'configs/opd/vanilla_quick_5gpu.json').read_text())
-    preset['input_data_dir'] = 'data/opd/n1024_all_train_seed42_v1'
+    preset['input_data_dir'] = 'data/opd/ot3_n1024_all_train_seed42_v1'
     path = tmp_path / 'vanilla_quick_5gpu.json'
     path.write_text(json.dumps(preset))
     packet = preview(path)

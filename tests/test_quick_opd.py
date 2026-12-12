@@ -41,7 +41,7 @@ def test_quick_training_preview_and_data(tmp_path, runtime_args, training_args):
     ).strip()
     env['PYTHONPATH'] = source
     config = json.loads((ROOT / 'configs/ablation.json').read_text())
-    config['training_input_data_dir'] = 'data/opd/n1024_all_train_seed42_v1'
+    config['training_input_data_dir'] = 'data/opd/ot3_n1024_all_train_seed42_v1'
     if '--dynamic-sv' in runtime_args:
         config['teacher_reference_sampling'] = {'temperature': 1.0, 'top_p': 1.0, 'top_k': -1, 'presence_penalty': 2.0}
     config_path = tmp_path / 'ablation.json'

@@ -12,7 +12,7 @@ def main():
     activate_verl()
     questions = read_json(DIAG)[:128]
     gold = {q["id"]: q["answer"] for q in questions}
-    for pool in ("dapo_n1024_all_train_v1", "dapo_probe_n1024_v1"):
+    for pool in ("dapo_n14336_all_train_v1", "dapo_probe_n1024_v1"):
         assert not set(gold).intersection(
             q["id"]
             for q in read_json(ROOT / "data/opd" / pool / "questions_source.json")

@@ -199,7 +199,7 @@ def test_request_binds_dynamic_sv_to_the_current_step(dynamic_src, tmp_path):
 def test_dynamic_preview_uses_step_zero_and_online_teacher_references(
         dynamic_src, reference_override, expected_limit, tmp_path):
     config = json.loads((ROOT / 'configs/ablation.json').read_text())
-    config['training_input_data_dir'] = 'data/opd/n1024_all_train_seed42_v1'
+    config['training_input_data_dir'] = 'data/opd/ot3_n1024_all_train_seed42_v1'
     config['teacher_reference_sampling'] = {'temperature': 1.0, 'top_p': 1.0, 'top_k': -1, 'presence_penalty': 2.0}
     for role in ('student', 'teacher'):
         model = tmp_path / role
@@ -926,7 +926,7 @@ def test_inbatch_positive_only_default_and_teacher_cache(dynamic_src, monkeypatc
     # 1. DAPO input_data_dir auto-resolves saved DAPO teacher rollouts when present
     if (ROOT / dynamic.DEFAULT_DAPO_REFERENCE_ROLLOUTS).is_file():
         assert dynamic.reference_rollout_path(
-            {'input_data_dir': 'data/opd/dapo_n1024_all_train_v1'}, None
+            {'input_data_dir': 'data/opd/dapo_n14336_all_train_v1'}, None
         ) == dynamic.DEFAULT_DAPO_REFERENCE_ROLLOUTS
 
     # 2. Positive flags round-trip through scoring_request

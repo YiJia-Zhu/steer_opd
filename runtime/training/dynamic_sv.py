@@ -220,13 +220,16 @@ def generate_references(engine, codec, groups, sampling, *, max_model_len):
 def capture_answer_means(engine, tokenizer, student_tokenizer, groups, references, *,
                          layer, hidden_size, max_context_len, prefix_tokens=None,
                          positive_only=False, teacher_passing_qids=None,
-                         teacher_mean_cache=None):
+                         teacher_mean_cache=None, strict_positive=False,
+                         return_token_units=False, teacher_unit_cache=None):
     """Read student & saved teacher answers with answer-body (or prefix-capped) pooling.
 
     When `positive_only=True` and rows carry `sv_student_positive`, selects only clean positive
     student rollouts (`S+`) paired with passing saved teacher rollouts (`T+`), falling back to
     `sv_student_normal_eos` if the entire batch has zero positive rollouts. When
     `teacher_mean_cache` is provided, reuses previously captured teacher reference vectors.
+    When `return_token_units=True`, also returns per-token unit vectors `[T_pos, H]` (bf16 CPU)
+    in a parallel `paired_units` list for two-sided 1D-LDA kappa estimation.
     """
     from easysteer.capture import capture
     from vllm.capture import SelectSpec
@@ -234,6 +237,9 @@ def capture_answer_means(engine, tokenizer, student_tokenizer, groups, reference
     has_pos_tags = positive_only and any(
         'sv_student_positive' in row for group in groups for row in group
     )
+    if strict_positive and (not has_pos_tags or any(
+            "sv_student_positive" not in row for group in groups for row in group)):
+        raise ValueError("Contraction needs verified student outcomes")
     t_pass_set = set(teacher_passing_qids) if teacher_passing_qids is not None else None
     prefix_key = int(prefix_tokens) if prefix_tokens else None
 
@@ -255,16 +261,20 @@ def capture_answer_means(engine, tokenizer, student_tokenizer, groups, reference
         return selected
 
     selected_groups = _select_groups('sv_student_positive')
-    if has_pos_tags and not any(g is not None for g in selected_groups):
+    if has_pos_tags and not strict_positive and not any(g is not None for g in selected_groups):
         if any('sv_student_normal_eos' in row for group in groups for row in group):
             selected_groups = _select_groups('sv_student_normal_eos')
 
     work = []
     paired_means = []
+    paired_units = [] if return_token_units else None
     cached_teacher_for_group = {}
+    cached_teacher_units_for_group = {}
     for group_index, (chosen, reference) in enumerate(zip(selected_groups, references, strict=True)):
         if not chosen:
             paired_means.append(None)
+            if return_token_units:
+                paired_units.append(None)
             continue
         qid = chosen[0].get('question_id')
         prompt = prompt_text(tokenizer, chosen[0]['question'], enable_thinking=False)
@@ -274,12 +284,20 @@ def capture_answer_means(engine, tokenizer, student_tokenizer, groups, reference
         )
         cache_key = (qid, int(layer), prefix_key) if (teacher_mean_cache is not None and qid is not None) else None
         cached_t = teacher_mean_cache.get(cache_key) if cache_key is not None else None
-        if cached_t is not None:
+        cached_tu = (teacher_unit_cache.get(cache_key)
+                     if (return_token_units and teacher_unit_cache is not None and cache_key is not None)
+                     else None)
+        use_cached_t = cached_t is not None and (not return_token_units or cached_tu is not None)
+        if use_cached_t:
             encodings = [encode_answer(tokenizer, prompt, answer, max_context_len) for answer in student_texts]
             usable = all(item['response_ids'] for item in encodings)
             paired_means.append([] if usable else None)
+            if return_token_units:
+                paired_units.append([] if usable else None)
             if usable:
                 cached_teacher_for_group[group_index] = cached_t
+                if return_token_units:
+                    cached_teacher_units_for_group[group_index] = cached_tu
                 for item in encodings:
                     resp_start = len(item['prompt_ids'])
                     resp_end = (min(len(item['input_ids']), resp_start + prefix_key)
@@ -292,6 +310,8 @@ def capture_answer_means(engine, tokenizer, student_tokenizer, groups, reference
                          for answer in [*student_texts, reference]]
             usable = all(item['response_ids'] for item in encodings)
             paired_means.append([] if usable else None)
+            if return_token_units:
+                paired_units.append([] if usable else None)
             if usable:
                 for idx_e, item in enumerate(encodings):
                     resp_start = len(item['prompt_ids'])
@@ -302,7 +322,7 @@ def capture_answer_means(engine, tokenizer, student_tokenizer, groups, reference
                     store_key = cache_key if idx_e == len(encodings) - 1 else None
                     work.append((group_index, tokens, positions, store_key))
     if not work:
-        return paired_means
+        return (paired_means, paired_units) if return_token_units else paired_means
 
     scheduler = engine.llm_engine.vllm_config.scheduler_config
     budgets = capture_budgets(sum(len(positions) for _, _, positions, _ in work),
@@ -321,27 +341,150 @@ def capture_answer_means(engine, tokenizer, student_tokenizer, groups, reference
         states = result.sample(i)[layer]
         if states.shape != (len(positions), hidden_size) or not torch.isfinite(states).all():
             raise ValueError('Dynamic SV capture returned invalid teacher activations')
-        mean_vec = states.detach().cpu().float().mean(0)
+        states_f = states.detach().cpu().float()
+        mean_vec = states_f.mean(0)
         paired_means[group_index].append(mean_vec)
         if store_key is not None and teacher_mean_cache is not None:
             teacher_mean_cache[store_key] = mean_vec
+        if return_token_units:
+            norms = states_f.norm(dim=-1, keepdim=True)
+            unit_vecs = (states_f / norms.clamp_min(1e-8)).to(torch.bfloat16)
+            paired_units[group_index].append(unit_vecs)
+            if store_key is not None and teacher_unit_cache is not None:
+                teacher_unit_cache[store_key] = unit_vecs
     for group_index, cached_t in cached_teacher_for_group.items():
         paired_means[group_index].append(cached_t)
+    if return_token_units:
+        for group_index, cached_tu in cached_teacher_units_for_group.items():
+            paired_units[group_index].append(cached_tu)
+        return paired_means, paired_units
     return paired_means
 
 
-_PAIR_OPERATORS = ('deficit_slerp', 'spherical_vmf_proto', 'spherical_vmf_axis', 'spherical_vmf_soft_axis')
+def contraction_scale(plan, step, vectors, summary):
+    """Bind D0 to the first pre-update batch; keep it across scorer restarts."""
+    from steer_opd.resumable_core import atomic_json, read_json
+
+    settings = plan['settings']
+    gap = 0.0
+    if vectors:
+        t, s = vectors[settings['teacher_layer']]
+        if min(t.norm().item(), s.norm().item()) > 1e-8:
+            gap = (s / s.norm() - t / t.norm()).norm().item()
+    path = ROOT / plan['output'] / 'metadata' / 'contraction_initial.json'
+    if not path.exists():
+        if step != 1:
+            raise ValueError('Missing initial contraction calibration')
+        atomic_json(path, dict(binding=plan['binding'], step=step, gap=gap))
+    initial = read_json(path)
+    d0 = initial['gap']
+    if (initial['binding'] != plan['binding'] or initial['step'] != 1 or
+            not 0 <= d0 <= 2.000001 or not 0 <= gap <= 2.000001):
+        raise ValueError('Invalid contraction calibration')
+    beta = gap ** 2 / (gap ** 2 + d0 ** 2) if min(gap, d0) > 1e-7 else 0.0
+    summary.update(initial_gap=d0, current_gap=gap, contraction_beta=beta, injected=beta > 0)
+    return beta
 
 
-def direction_from_batch(paired_means, *, layer, operator, alpha, prev_direction=None):
+def lda_kappa_from_units(mu_t, mu_s, paired_units):
+    """Estimate 1D two-sided pooled-variance LDA kappa on margin m = u_h . (u_t - u_s).
+
+    Each usable question contributes equal weight to both the student and teacher mixture
+    moments so questions with more passing rollouts do not dominate the variance estimate.
+    """
+    t = mu_t.detach().cpu().to(torch.float64)
+    s = mu_s.detach().cpu().to(torch.float64)
+    tn, sn = float(t.norm().item()), float(s.norm().item())
+    stats = {'lda_kappa': 0.0, 'lda_delta_m': 0.0, 'lda_std_m_student': 0.0, 'lda_std_m_teacher': 0.0, 'lda_d_prime': 0.0}
+    if not (math.isfinite(tn) and math.isfinite(sn)) or tn <= 1e-8 or sn <= 1e-8:
+        return 0.0, stats
+    chord = t / tn - s / sn  # u_t - u_s; positive m means closer to teacher prototype
+    if float(chord.norm().item()) < 1e-8:
+        return 0.0, stats
+    valid = [u for u in paired_units if u is not None and len(u) >= 2]
+    if not valid:
+        return 0.0, stats
+
+    t_m1, t_m2 = [], []
+    s_m1, s_m2 = [], []
+    for group_units in valid:
+        tu = group_units[-1].detach().cpu().to(torch.float64)
+        if tu.ndim != 2 or tu.shape[0] == 0:
+            continue
+        tm = tu @ chord
+        s_roll_m1, s_roll_m2 = [], []
+        for su in group_units[:-1]:
+            su_d = su.detach().cpu().to(torch.float64)
+            if su_d.ndim != 2 or su_d.shape[0] == 0:
+                continue
+            sm = su_d @ chord
+            s_roll_m1.append(float(sm.mean().item()))
+            s_roll_m2.append(float((sm * sm).mean().item()))
+        if not s_roll_m1:
+            continue
+        t_m1.append(float(tm.mean().item()))
+        t_m2.append(float((tm * tm).mean().item()))
+        s_m1.append(sum(s_roll_m1) / len(s_roll_m1))
+        s_m2.append(sum(s_roll_m2) / len(s_roll_m2))
+
+    if not t_m1:
+        return 0.0, stats
+    mean_t = sum(t_m1) / len(t_m1)
+    mean_s = sum(s_m1) / len(s_m1)
+    var_t = max(0.0, sum(t_m2) / len(t_m2) - mean_t * mean_t)
+    var_s = max(0.0, sum(s_m2) / len(s_m2) - mean_s * mean_s)
+    var_pool = 0.5 * (var_t + var_s)
+    delta_m = mean_t - mean_s
+    stats.update(
+        lda_delta_m=round(delta_m, 6),
+        lda_std_m_student=round(math.sqrt(var_s), 6),
+        lda_std_m_teacher=round(math.sqrt(var_t), 6),
+    )
+    if not (math.isfinite(delta_m) and math.isfinite(var_pool)) or delta_m <= 1e-8 or var_pool <= 1e-12:
+        return 0.0, stats
+    kappa = delta_m / var_pool
+    if not math.isfinite(kappa) or kappa <= 0.0:
+        return 0.0, stats
+    stats['lda_kappa'] = round(kappa, 4)
+    stats['lda_d_prime'] = round(delta_m / math.sqrt(var_pool), 4)
+    return float(kappa), stats
+
+
+_PAIR_OPERATORS = (
+    'spherical_contraction',
+    'deficit_slerp',
+    'spherical_vmf_proto',
+    'spherical_vmf_axis',
+    'spherical_vmf_soft_axis',
+    'spherical_vmf_lda_axis',
+)
+
+
+def direction_from_batch(paired_means, *, layer, operator, alpha, prev_direction=None, paired_units=None):
     valid = [means for means in paired_means if means is not None]
     differences = [torch.stack(means[:-1]).mean(0) - means[-1] for means in valid]
     summary = {'usable_questions': len(differences), 'raw_direction_norm': 0., 'injected': False}
     is_pair_op = operator in _PAIR_OPERATORS
     if not differences:
-        if prev_direction is not None:
+        if prev_direction is not None and operator != "spherical_contraction":
             if is_pair_op and isinstance(prev_direction, tuple) and len(prev_direction) == 2:
                 mu_t, mu_s = prev_direction[0].float(), prev_direction[1].float()
+                if operator == 'spherical_vmf_lda_axis':
+                    tn, sn = mu_t.norm().item(), mu_s.norm().item()
+                    if math.isfinite(tn) and math.isfinite(sn) and tn > 1e-8 and sn > 1e-8 and alpha:
+                        ut, us = mu_t / tn, mu_s / sn
+                        chord_n = (us - ut).norm().item()
+                        if math.isfinite(chord_n) and chord_n >= 1e-8:
+                            cos_ts = max(-1.0, min(1.0, float(torch.dot(ut, us).item())))
+                            summary.update(
+                                raw_direction_norm=chord_n,
+                                prototype_angle_deg=round(math.degrees(math.acos(cos_ts)), 3),
+                                lda_kappa=round(tn, 4),
+                                injected=True,
+                                fallback_prev_direction=True,
+                            )
+                            return {layer: (mu_t, mu_s)}, summary
+                    return {}, summary
                 direction = mu_s - mu_t
                 norm = direction.norm().item()
                 if math.isfinite(norm) and norm >= 1e-8 and alpha:
@@ -368,6 +511,15 @@ def direction_from_batch(paired_means, *, layer, operator, alpha, prev_direction
         us = mu_s / mu_s.norm().clamp_min(1e-8)
         cos_ts = max(-1.0, min(1.0, float(torch.dot(ut, us).item())))
         summary['prototype_angle_deg'] = round(math.degrees(math.acos(cos_ts)), 3)
+        if operator == 'spherical_vmf_lda_axis':
+            if paired_units is None:
+                raise ValueError('spherical_vmf_lda_axis requires paired_units from capture_answer_means(..., return_token_units=True)')
+            kappa, lda_stats = lda_kappa_from_units(mu_t, mu_s, paired_units)
+            summary.update(lda_stats)
+            if kappa <= 0.0:
+                summary['injected'] = False
+                return {}, summary
+            return {layer: (ut * kappa, us)}, summary
         return {layer: (mu_t, mu_s)}, summary
     return {layer: direction / norm if operator == 'slerp' else direction * alpha}, summary
 
