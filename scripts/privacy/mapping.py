@@ -181,6 +181,8 @@ PLUGIN_MAP: dict[str, str] = {
     "steer_opd_spherical_vmf_proto": "rt_op_07",
     "steer_opd_spherical_vmf_axis": "rt_op_08",
     "steer_opd_spherical_vmf_soft_axis": "rt_op_09",
+    "steer_opd_spherical_vmf_lda_axis": "rt_op_10",
+    "steer_opd_spherical_contraction": "rt_op_11",
     "_steer_opd_slerp": "_rt_op_01_flag",
     "_steer_opd_norm_add": "_rt_op_02_flag",
     "_steer_opd_deficit_slerp": "_rt_op_03_flag",
@@ -190,6 +192,8 @@ PLUGIN_MAP: dict[str, str] = {
     "_steer_opd_spherical_vmf_proto": "_rt_op_07_flag",
     "_steer_opd_spherical_vmf_axis": "_rt_op_08_flag",
     "_steer_opd_spherical_vmf_soft_axis": "_rt_op_09_flag",
+    "_steer_opd_spherical_vmf_lda_axis": "_rt_op_10_flag",
+    "_steer_opd_spherical_contraction": "_rt_op_11_flag",
 }
 
 OPERATOR_MAP: dict[str, str] = {
@@ -204,6 +208,8 @@ OPERATOR_MAP: dict[str, str] = {
     "spherical_vmf_proto": "op_i",
     "spherical_vmf_axis": "op_j",
     "spherical_vmf_soft_axis": "op_k",
+    "spherical_vmf_lda_axis": "op_l",
+    "spherical_contraction": "op_m",
 }
 
 METHOD_MAP: dict[str, str] = {
@@ -247,6 +253,8 @@ SYMBOL_MAP: dict[str, str] = {
     "SPHERICAL_VMF_PROTO_ALGORITHM": "ALGO_OP_07",
     "SPHERICAL_VMF_AXIS_ALGORITHM": "ALGO_OP_08",
     "SPHERICAL_VMF_SOFT_AXIS_ALGORITHM": "ALGO_OP_09",
+    "SPHERICAL_VMF_LDA_AXIS_ALGORITHM": "ALGO_OP_10",
+    "SPHERICAL_CONTRACTION_ALGORITHM": "ALGO_OP_11",
     "SlerpAlgorithm": "OpAHandler",
     "NormAddAlgorithm": "OpCHandler",
     "DeficitSlerpAlgorithm": "OpEHandler",
@@ -300,6 +308,15 @@ SYMBOL_MAP: dict[str, str] = {
     "reference_rollout_path": "ref_records_path",
     "load_reference_rollouts": "load_ref_records",
     "capture_answer_means": "collect_pair_states",
+    "lda_kappa_from_units": "estimate_op_l_gain",
+    "lda_stats": "op_l_stats",
+    "lda_kappa": "op_l_gain",
+    "lda_delta_m": "op_l_delta",
+    "lda_std_m_student": "op_l_std_act",
+    "lda_std_m_teacher": "op_l_std_ref",
+    "lda_d_prime": "op_l_sep",
+    "contraction_scale": "compute_op_m_scale",
+    "contraction_beta": "op_m_coeff",
     # Backend & worker symbols
     "require_easysteer": "require_backend",
     "require_easysteer_gpu": "require_backend_gpu",
@@ -458,6 +475,7 @@ OUTPUT_PATH_MAP: dict[str, str] = {
     "step_4_train": "runs",
     # Metadata & run artifacts
     "metadata/plan.json": "meta/spec.json",
+    "contraction_initial.json": "op_m_initial.json",
     "metadata/verl_config.json": "meta/engine_cfg.json",
     "metadata/data_manifest.json": "meta/data_idx.json",
     "metadata/opd_launch.lock": "meta/launch.lock",
@@ -493,6 +511,8 @@ OUTPUT_PATH_MAP: dict[str, str] = {
 }
 
 SCHEMA_STRING_MAP: dict[str, str] = {
+    "lda_theta_axis": "op_l_target",
+    "contraction": "op_m_target",
     "opd_model_checkpoint_v1": "rt_model_ckpt_v1",
     "opd_latest_checkpoint_v1": "rt_latest_ckpt_v1",
     "steer_eval_MATH-500": "eval_ds_m500",
@@ -575,6 +595,12 @@ FORBIDDEN_RESEARCH_TERMS: tuple[str, ...] = (
     "bridge_deficit",
     "bridge2_deficit",
     "spherical_vmf",
+    "SPHERICAL_VMF",
+    "spherical_contraction",
+    "SPHERICAL_CONTRACTION",
+    "lda_theta_axis",
+    "lda_kappa",
+    "vMF kappa",
     "zeroleak",
     "eqdepth_disc",
     "frozen_crossfamily",

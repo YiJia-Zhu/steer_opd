@@ -103,6 +103,8 @@ python3 scripts/privacy/translate_runner.py lookup ev_cal_vec
 | `spherical_vmf_proto` | `op_i` |
 | `spherical_vmf_axis` | `op_j` |
 | `spherical_vmf_soft_axis` | `op_k` |
+| `spherical_vmf_lda_axis` | `op_l` |
+| `spherical_contraction` | `op_m` |
 | `steer-opd-easysteer-plugin` | `rt-core-plugin` |
 | `steer_opd_easysteer_plugin` | `rt_core_plugin` |
 | `steer_opd_static` | `rt_core_hooks` |
@@ -115,6 +117,8 @@ python3 scripts/privacy/translate_runner.py lookup ev_cal_vec
 | `steer_opd_spherical_vmf_proto` | `rt_op_07` |
 | `steer_opd_spherical_vmf_axis` | `rt_op_08` |
 | `steer_opd_spherical_vmf_soft_axis` | `rt_op_09` |
+| `steer_opd_spherical_vmf_lda_axis` | `rt_op_10` |
+| `steer_opd_spherical_contraction` | `rt_op_11` |
 | `_steer_opd_slerp` | `_rt_op_01_flag` |
 | `_steer_opd_norm_add` | `_rt_op_02_flag` |
 | `_steer_opd_deficit_slerp` | `_rt_op_03_flag` |
@@ -124,6 +128,8 @@ python3 scripts/privacy/translate_runner.py lookup ev_cal_vec
 | `_steer_opd_spherical_vmf_proto` | `_rt_op_07_flag` |
 | `_steer_opd_spherical_vmf_axis` | `_rt_op_08_flag` |
 | `_steer_opd_spherical_vmf_soft_axis` | `_rt_op_09_flag` |
+| `_steer_opd_spherical_vmf_lda_axis` | `_rt_op_10_flag` |
+| `_steer_opd_spherical_contraction` | `_rt_op_11_flag` |
 
 ### 3.3 输出保存目录、文件名与 Schema
 
@@ -133,6 +139,7 @@ python3 scripts/privacy/translate_runner.py lookup ev_cal_vec
 | `outputs/step_4_train` | `outputs/runs` |
 | `step_4_train` | `runs` |
 | `metadata/plan.json` | `meta/spec.json` |
+| `contraction_initial.json` | `op_m_initial.json` |
 | `metadata/verl_config.json` | `meta/engine_cfg.json` |
 | `metadata/data_manifest.json` | `meta/data_idx.json` |
 | `metadata/opd_launch.lock` | `meta/launch.lock` |
@@ -162,6 +169,8 @@ python3 scripts/privacy/translate_runner.py lookup ev_cal_vec
 | `.runtime/quick_opd` | `.runtime/fast_rt` |
 | `.runtime/sft_opd_models` | `.runtime/exp_models` |
 | `.runtime/verl_training` | `.runtime/engine_src` |
+| `lda_theta_axis` | `op_l_target` |
+| `contraction` | `op_m_target` |
 | `opd_model_checkpoint_v1` | `rt_model_ckpt_v1` |
 | `opd_latest_checkpoint_v1` | `rt_latest_ckpt_v1` |
 | `steer_eval_MATH-500` | `eval_ds_m500` |
@@ -341,6 +350,8 @@ python3 scripts/privacy/translate_runner.py lookup ev_cal_vec
 | `SPHERICAL_VMF_PROTO_ALGORITHM` | `ALGO_OP_07` |
 | `SPHERICAL_VMF_AXIS_ALGORITHM` | `ALGO_OP_08` |
 | `SPHERICAL_VMF_SOFT_AXIS_ALGORITHM` | `ALGO_OP_09` |
+| `SPHERICAL_VMF_LDA_AXIS_ALGORITHM` | `ALGO_OP_10` |
+| `SPHERICAL_CONTRACTION_ALGORITHM` | `ALGO_OP_11` |
 | `SlerpAlgorithm` | `OpAHandler` |
 | `NormAddAlgorithm` | `OpCHandler` |
 | `DeficitSlerpAlgorithm` | `OpEHandler` |
@@ -393,6 +404,15 @@ python3 scripts/privacy/translate_runner.py lookup ev_cal_vec
 | `reference_rollout_path` | `ref_records_path` |
 | `load_reference_rollouts` | `load_ref_records` |
 | `capture_answer_means` | `collect_pair_states` |
+| `lda_kappa_from_units` | `estimate_op_l_gain` |
+| `lda_stats` | `op_l_stats` |
+| `lda_kappa` | `op_l_gain` |
+| `lda_delta_m` | `op_l_delta` |
+| `lda_std_m_student` | `op_l_std_act` |
+| `lda_std_m_teacher` | `op_l_std_ref` |
+| `lda_d_prime` | `op_l_sep` |
+| `contraction_scale` | `compute_op_m_scale` |
+| `contraction_beta` | `op_m_coeff` |
 | `require_easysteer` | `require_backend` |
 | `require_easysteer_gpu` | `require_backend_gpu` |
 | `steer_plan` | `job_plan` |

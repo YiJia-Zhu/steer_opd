@@ -21,6 +21,11 @@ from translate_runner import (
     translate_config_dict_from_runner,
 )
 
+SPHERICAL_CONFIGS = (
+    ROOT / "configs/opd/dapo_tpass_quick_sphvmf_lda_axis_l35_a035_full.json",
+    ROOT / "configs/opd/dapo_quick_spherical_contraction_l35_full.json",
+)
+
 
 def test_all_mapping_tables_are_bijective():
     validate_bijections()
@@ -36,6 +41,7 @@ def test_config_roundtrip_on_real_configs():
     sample_configs = [
         ROOT / "configs/opd/dapo_vanilla_quick_step2_lr1e5_maskrep.json",
         ROOT / "configs/opd/dapo_quick_sphvmf_axis_l35_a020_full.json",
+        *SPHERICAL_CONFIGS,
         ROOT / "configs/opd/dapo_tusteer_quick_step2_lr1e5_slerp008_ht05_maskrep.json",
         ROOT / "configs/opd/dapo_v4_1b_formal_step24_lr1e6_q80_slerp005_maskrep.json",
         ROOT / "configs/opd/dapo_gf_dualsv_quick_step2_lr1e5_def010_term008_maskrep.json",
@@ -46,7 +52,7 @@ def test_config_roundtrip_on_real_configs():
         orig = json.loads(path.read_text())
         runner_cfg = translate_config_dict_to_runner(orig)
         runner_text = json.dumps(runner_cfg)
-        for forbidden in ("steer_opd", "deficit_slerp", "spherical_vmf", "zeroleak", "eqdepth_disc", "compass_opd"):
+        for forbidden in ("steer_opd", "deficit_slerp", "spherical_vmf", "spherical_contraction", "zeroleak", "eqdepth_disc", "compass_opd"):
             assert forbidden not in runner_text, f"{forbidden} leaked in translated {path.name}"
         reg = {runner_cfg["run_name"]: {"main_run_name": orig["run_name"]}}
         restored = translate_config_dict_from_runner(runner_cfg, registry=reg)
@@ -122,11 +128,15 @@ def test_export_runner_and_cpu_check(tmp_path: Path):
     env = {**os.environ, "PYTHONPATH": str(exported / "src"), "CUDA_VISIBLE_DEVICES": ""}
     check_code = (
         "import rt_core.plugin_hooks as ph\n"
+        "import rt_core.score_backend as sb\n"
         "import rt_core.vec_ops as vo\n"
         "import rt_core.engine.run_paths as rp\n"
         "import rt_core.engine.base_defaults as bd\n"
         "assert ph.ALGORITHM == 'rt_op_01'\n"
         "assert ph.ALGO_OP_08 == 'rt_op_08'\n"
+        "assert sb._CONCEPT_PAIR_ALGOS['op_l'] == ph.ALGO_OP_10 == 'rt_op_10'\n"
+        "assert sb._CONCEPT_PAIR_ALGOS['op_m'] == ph.ALGO_OP_11 == 'rt_op_11'\n"
+        "assert ph.op_l is vo.op_l and ph.op_m is vo.op_m\n"
         "vo.validate_operator('op_j', 0.2)\n"
         "out = rp.training_output_dir({'out_root': 'outputs'}, 'fast_demo01', 'default')\n"
         "assert out.as_posix().endswith('/outputs/runs/fast_demo01'), out\n"
@@ -135,7 +145,7 @@ def test_export_runner_and_cpu_check(tmp_path: Path):
     )
     subprocess.run([py, "-c", check_code], cwd=exported, env=env, check=True)
 
-    # End-to-end CPU `--check` dry-run on translated dynamic (op_j) and vanilla configs
+    # End-to-end CPU `--check` dry-run on translated dynamic and vanilla configs
     # using synthetic 1024-question pool & benchmark fixtures inside the exported runner.
     train_dir = exported / "local/train"
     train_dir.mkdir(parents=True)
@@ -163,6 +173,7 @@ def test_export_runner_and_cpu_check(tmp_path: Path):
         ROOT / "configs/opd/dapo_vanilla_quick_step2_lr1e5_maskrep.json",
         ROOT / "configs/opd/dapo_quick_sphvmf_axis_l35_a020_full.json",
         ROOT / "configs/opd/dapo_spherical_vmf_axis_step24_lr1e6_l35_a020_pref512_full_maskrep.json",
+        *SPHERICAL_CONFIGS,
     ):
         if not src_cfg_path.is_file():
             continue

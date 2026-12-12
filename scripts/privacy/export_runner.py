@@ -100,8 +100,13 @@ def _sorted_pairs(mapping: dict[str, str]) -> list[tuple[str, str]]:
     return sorted(mapping.items(), key=lambda kv: (-len(kv[0]), kv[0]))
 
 
+# Compound operator IDs also appear as function names and within messages.
+# Keep existing single-word helper names such as slerp intact.
+COMPOUND_OPERATORS = {k: v for k, v in OPERATOR_MAP.items() if "_" in k}
+
 ALL_IDENT_MAP: dict[str, str] = {}
 ALL_IDENT_MAP.update(SAFE_ATTR_FLAGS)
+ALL_IDENT_MAP.update(COMPOUND_OPERATORS)
 ALL_IDENT_MAP.update(SYMBOL_MAP)
 ALL_IDENT_MAP.update(ENV_VAR_MAP)
 # Add plugin internal marker attributes & module leaf names that appear as identifiers
@@ -146,7 +151,7 @@ SUBSTRING_STRING_MAP: list[tuple[str, str]] = _sorted_pairs({
     **SAFE_ATTR_FLAGS,
     **{k: v for k, v in SYMBOL_MAP.items() if len(k) >= 8},
     **LOSS_MAP,
-    **{k: v for k, v in OPERATOR_MAP.items() if "_" in k},
+    **COMPOUND_OPERATORS,
     "configs/opd/": "configs/templates/",
     "src/steer_opd/training": "src/rt_core/engine",
     "src/steer_opd": "src/rt_core",
@@ -161,6 +166,9 @@ SUBSTRING_STRING_MAP: list[tuple[str, str]] = _sorted_pairs({
     "thunlp/OPD": "upstream/ref",
     "2602.08169": "ref_algo",
     "Spherical Steering": "Norm-Preserving Op",
+    "Spherical contraction": "OpM",
+    "Contraction": "OpM",
+    "vMF kappa": "OpL gain",
     "DeficitSlerp": "OpE",
     "NormAdd": "OpC",
     "Slerp": "OpA",
