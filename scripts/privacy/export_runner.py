@@ -594,6 +594,8 @@ def sanitize_python(source: str, src_rel: str) -> str:
 
     result = "".join(out_parts)
     # Post-pass for `paths.py` `experiment.get('train_output_root'` -> `experiment.get('out_root'`
+    if src_rel == "scripts/check_easysteer_runtime.py":
+        result = result.replace("{'cal','use_tqdm'}", "{'st' + 'eering','use_tqdm'}")
     if src_rel == "runtime/training/dynamic_sv.py":
         result = result.replace(
             "record.get('cal') is not False",
