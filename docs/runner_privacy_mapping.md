@@ -4,10 +4,10 @@
 
 ## 1. 双仓库架构与保护范围
 
-- **主仓库（`steer_opd`，私有）**：保留完整可读代码、文档、论文调研、实验分析脚本与原始配置，**不直接推到不受信任的远端服务器**。
+- **主仓库（`steer_opd`，可见性以 GitHub 实际设置为准）**：保留完整可读代码、文档、论文调研、实验分析脚本与原始配置，**不直接推到不受信任的远端服务器**。
 - **Runner 仓库（`steer-opd-runner`，最小脱敏运行包）**：仅包含远端 GPU 执行所需的最小代码闭包（训练、评测、教师生成、后端初始化与检查），不包含任何研究文档、历史实验配置、分析脚本或旧消融模块。
 - **保护维度**：
-  1. **最小文件集**：仅白名单内的必需脚本与模块（总计 111 个核心文件 + tokenizer 元数据）。
+  1. **最小文件集**：仅白名单内的必需脚本与模块（总计 116 个核心文件 + tokenizer 元数据）。
   2. **包名 / 目录 / 文件名 / 插件名**：`src/steer_opd/` → `src/rt_core/`，`training/` → `engine/`，插件 `steer-opd-easysteer-plugin` → `rt-core-plugin`，所有脚本、模块、patch 与模板 JSON 均改为中性名称。
   3. **函数 / 算法 / 算子 / 配置键 / CLI 参数 / 环境变量 / 注释与 Docstring**：全部一一映射为无研究语义代号，并自动剥离注释、docstring 与 `argparse help` 说明（同时**保持 Python 文件逐行行号完全一致**，方便报错行号直接定位主仓源码）。
   4. **输出保存目录、文件名与日志事件**：远端运行输出统一落盘到 `outputs/runs/<job_id>/`（不再出现 `step_4_train/ablation/T_Qwen.../OpenThoughts3...`），元数据/诊断/评测/日志事件均改为中性文件名与事件码。
@@ -61,7 +61,7 @@ python3 scripts/privacy/translate_runner.py lookup ev_cal_vec
 
 ### 2.4 远端 188 首次切换脱敏 Runner 注意事项
 
-1. 拉取新版 `steer-opd-runner` 到 `/home/zhenning/data/running/baselines_v2`。
+1. 拉取新版 `steer-opd-runner` 到 `~/data/running/baselines_v2`。
 2. 刷新轻量插件入口元数据 `.runtime/rt-plugin/rt_core_plugin-0.1.dist-info/`（无需重装 `.venv-easysteer` 或 `.venv-opd` 内的任何大包）。
 3. `scripts/run_gen.slurm` 默认使用 `RT_GEN_PYTHON`（若未设置可指定为节点现有 `.venv-dapo-teacher/bin/python`）。
 
@@ -92,6 +92,8 @@ python3 scripts/privacy/translate_runner.py lookup ev_cal_vec
 
 | 主仓库 (Main) | Runner 仓库 (Sanitized) |
 | --- | --- |
+| `spherical_vmf_lda_proj_axis` | `op_n` |
+| `spherical_vmf_lda_proto` | `op_o` |
 | `slerp` | `op_a` |
 | `additive` | `op_b` |
 | `norm_add` | `op_c` |
@@ -105,6 +107,10 @@ python3 scripts/privacy/translate_runner.py lookup ev_cal_vec
 | `spherical_vmf_soft_axis` | `op_k` |
 | `spherical_vmf_lda_axis` | `op_l` |
 | `spherical_contraction` | `op_m` |
+| `steer_opd_spherical_vmf_lda_proj_axis` | `rt_op_12` |
+| `_steer_opd_spherical_vmf_lda_proj_axis` | `_rt_op_12_flag` |
+| `steer_opd_spherical_vmf_lda_proto` | `rt_op_13` |
+| `_steer_opd_spherical_vmf_lda_proto` | `_rt_op_13_flag` |
 | `steer-opd-easysteer-plugin` | `rt-core-plugin` |
 | `steer_opd_easysteer_plugin` | `rt_core_plugin` |
 | `steer_opd_static` | `rt_core_hooks` |
@@ -235,6 +241,18 @@ python3 scripts/privacy/translate_runner.py lookup ev_cal_vec
 | `input_data_dir` | `data_dir` |
 | `teacher_scoring` | `ref_scoring` |
 | `student_sampling` | `act_sampling` |
+| `history_probe_set` | `p_hset` |
+| `wrong_only_update` | `p_sel` |
+| `contrastive_student_mode` | `p_grp` |
+| `cs_opd_filter` | `p_filt` |
+| `cs_opd_tau` | `p_cut` |
+| `v61_srpo_lambda_grpo` | `p_bwt` |
+| `v61_denom_ref` | `p_den` |
+| `v61_queue_size` | `p_qsz` |
+| `v61_min_questions` | `p_min` |
+| `v61_m0` | `p_off` |
+| `v61_stale_gamma` | `p_age` |
+| `v61_max_stale` | `p_max` |
 | `operator` | `op` |
 | `alpha` | `w` |
 | `teacher_layer` | `layer_id` |
@@ -276,6 +294,18 @@ python3 scripts/privacy/translate_runner.py lookup ev_cal_vec
 
 | 主仓库 (Main) | Runner 仓库 (Sanitized) |
 | --- | --- |
+| `--sv-history-probe-set` | `--cal-hset` |
+| `--sv-wrong-only-update` | `--cal-sel` |
+| `--sv-contrastive-student-mode` | `--cal-grp` |
+| `--sv-cs-opd-filter` | `--cal-filt` |
+| `--sv-cs-opd-tau` | `--cal-cut` |
+| `--v61-srpo-lambda-grpo` | `--cal-bwt` |
+| `--v61-denom-ref` | `--cal-den` |
+| `--v61-queue-size` | `--cal-qsz` |
+| `--v61-min-questions` | `--cal-min` |
+| `--v61-m0` | `--cal-off` |
+| `--v61-stale-gamma` | `--cal-age` |
+| `--v61-max-stale` | `--cal-max` |
 | `--dynamic-sv` | `--mode-b` |
 | `--baseline` | `--mode-a` |
 | `--quick` | `--fast` |
@@ -342,6 +372,61 @@ python3 scripts/privacy/translate_runner.py lookup ev_cal_vec
 
 | 主仓库 (Main) | Runner 仓库 (Sanitized) |
 | --- | --- |
+| `_opd_vocab_size` | `_rt_vocab_size` |
+| `_opd_valid_output_ids` | `_rt_valid_output_ids` |
+| `_opd_valid_output_mask` | `_rt_valid_output_mask` |
+| `neg_opd_trajs` | `branch_b_trajs` |
+| `neg_opd_tokens` | `branch_b_tokens` |
+| `sv_protocol` | `cal_proto` |
+| `_sv_teacher_passing_qids` | `_cal_ref_ids` |
+| `_sv_classify_wrong` | `_cal_classify` |
+| `_sv_train_gold` | `_cal_gold` |
+| `cs_opd_tau` | `filter_cut` |
+| `cs_opd_filter` | `filter_on` |
+| `contrastive_student_mode` | `item_group` |
+| `capture_student_contrastive_means` | `collect_group_means` |
+| `capture_student_contrastive_units` | `collect_group_units` |
+| `contrastive_wrong_right_direction` | `compute_group_delta` |
+| `v7_pool` | `batch_rule` |
+| `apply_v7` | `adjust_batch` |
+| `pooled_advantage` | `adjust_value` |
+| `v7_verified_likelihood_pool` | `proto_batch_4` |
+| `raw_positive_penalty` | `metric_b1` |
+| `pooled_positive_penalty` | `metric_b2` |
+| `raw_failed_penalty` | `metric_b3` |
+| `pooled_failed_penalty` | `metric_b4` |
+| `SPHERICAL_VMF_LDA_PROJ_AXIS_ALGORITHM` | `ALGO_OP_12` |
+| `SPHERICAL_VMF_LDA_PROTO_ALGORITHM` | `ALGO_OP_13` |
+| `apply_v61_srpo_routing` | `route_batch` |
+| `build_wrong_only_masks` | `mask_selected` |
+| `capture_cs_opd_loo_projections` | `collect_item_vals` |
+| `compute_cs_opd_loo_directions` | `compute_item_vals` |
+| `cs_opd_filter_stats` | `ev_batch_filter` |
+| `cs_opd_loo_binary_filter_v6` | `proto_batch_2` |
+| `cs_opd_loo_direction` | `batch_vec` |
+| `cs_opd_proj` | `batch_val` |
+| `cs_opd_proj_sha256` | `batch_val_sha256` |
+| `cs_opd_teacher_loo_capture` | `ph_batch_val` |
+| `lambda_grpo` | `branch_weight` |
+| `pos_grpo_tokens` | `branch_a_tokens` |
+| `pos_grpo_trajectories` | `branch_a_trajectories` |
+| `pos_grpo_trajs` | `branch_a_trajs` |
+| `sample_routed_spherical_cs_opd_v61` | `proto_batch_3` |
+| `spherical_proto_neg` | `grp_03` |
+| `srpo_stats` | `route_stats` |
+| `student_contrastive_wrong_only_v6` | `proto_batch_1` |
+| `sv_history_probe` | `cal_history` |
+| `v51_history_probe_read` | `ph_read_hist` |
+| `v51_s0_probe_means` | `history_anchor` |
+| `v61_lambda` | `branch_w` |
+| `v61_queue` | `batch_queue` |
+| `v61_srpo_routing_stats` | `ev_route` |
+| `wrong_only` | `select_rows` |
+| `wrong_only_mask_stats` | `ev_batch_mask` |
+| `wrong_only_trajectories` | `selected_rows` |
+| `SlidingContrastiveQueue` | `BatchQueue` |
+| `wrong_minus_right` | `grp_01` |
+| `right_minus_wrong` | `grp_02` |
 | `NORM_ADD_ALGORITHM` | `ALGO_OP_02` |
 | `DEFICIT_SLERP_ALGORITHM` | `ALGO_OP_03` |
 | `UNIT_DEFICIT_SLERP_ALGORITHM` | `ALGO_OP_04` |
@@ -448,6 +533,11 @@ python3 scripts/privacy/translate_runner.py lookup ev_cal_vec
 
 | 主仓库 (Main) | Runner 仓库 (Sanitized) |
 | --- | --- |
+| `scripts/dapo_benchmarks.py` | `scripts/eval_tasks.py` |
+| `runtime/training/v7.py` | `runtime/engine/batch_rule.py` |
+| `runtime/training/v7.patch` | `runtime/engine/batch_rule.patch` |
+| `runtime/training/extend.patch` | `runtime/engine/continue_run.patch` |
+| `runtime/training/external_evaluation.patch` | `runtime/engine/eval_sep.patch` |
 | `.gitignore` | `.gitignore` |
 | `configs/ablation.json` | `configs/templates/base_env.json` |
 | `configs/opd/vanilla_quick.json` | `configs/templates/mode_a_fast.json` |

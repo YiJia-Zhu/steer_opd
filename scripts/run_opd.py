@@ -28,6 +28,16 @@ def validate_config(config):
     ):
         raise ValueError('filtered_training is a boolean option for dynamic and vanilla quick OPD')
     training, evaluation = config['training'], config['evaluation']
+    if 'v7_pool' in training and type(training['v7_pool']) is not bool:
+        raise ValueError('training.v7_pool must be a boolean')
+    if training.get('v7_pool'):
+        if (method != 'dynamic' or training['loss'] != 'traditional_opd'
+                or not isinstance(config['steering'], dict)
+                or config['steering'].get('alpha') != 0
+                or set(config['steering']) - {'alpha', 'operator', 'teacher_layer', 'sv_max_context_len',
+                                               'inbatch_positive_only', 'prefix_tokens', 'apply_prefix_tokens'}
+                or 'teacher_reference_rollouts' in config or 'teacher_reference_sampling' in config):
+            raise ValueError('V7 uses the dynamic grader with raw OPD, alpha=0 and no reference generation')
     sampling = config['sampling'] if method == 'static' else config['student_sampling']
     if method != 'static':
         paths = (config['student'], config['teacher'], config['input_data_dir'],
@@ -52,9 +62,21 @@ def validate_config(config):
     if 'mask_repetitive_suffix' in training:
         if type(training['mask_repetitive_suffix']) is not bool or method == 'static':
             raise ValueError('training.mask_repetitive_suffix is a boolean option for dynamic and vanilla OPD')
+    if 'repetition_max_pattern_size' in training and training['repetition_max_pattern_size'] is not None:
+        if type(training['repetition_max_pattern_size']) is not int or training['repetition_max_pattern_size'] < 1:
+            raise ValueError('training.repetition_max_pattern_size must be a positive integer')
     expected_benchmarks = {'MATH-500': 100} if schedule == 'quick' else {'MATH-500': 500, 'AIME2025': 30}
-    if (evaluation['benchmarks'] != expected_benchmarks or evaluation['samples_per_question'] != 1
-            or evaluation['before_training'] is not (schedule == 'formal')):
+    extend = 'extend_from' in training
+    if extend and (schedule != 'formal' or method == 'static' or not training['extend_from']
+                   or training.get('lr_scheduler') != 'constant'):
+        raise ValueError('Extensions require a source checkpoint and constant LR formal OPD')
+    external = evaluation.get('external', extend)
+    if (type(external) is not bool or (extend and not external)
+            or (external and (schedule != 'formal' or method == 'static'))):
+        raise ValueError('External evaluation requires formal vanilla or dynamic OPD and is mandatory for extensions')
+    samples = {'MATH-500': 1, 'AIME2025': 4} if external else 1
+    if (evaluation['benchmarks'] != expected_benchmarks or evaluation['samples_per_question'] != samples
+            or evaluation['before_training'] is not (schedule == 'formal' and not external)):
         raise ValueError(f'Evaluation must match the {schedule} benchmark protocol')
     evaluation_tokens = evaluation.get('max_response_tokens', sampling['max_response_tokens'])
     if type(evaluation_tokens) is not int or evaluation_tokens < 1:
@@ -91,7 +113,11 @@ def validate_config(config):
                     'frozen_bank', 'variant', 'disc_alpha', 'eqdepth_disc_bank', 'disc_min_position',
                     'style_anchor_coef',
                     'term_teacher_pools', 'term_closing_tokens', 'term_apply_tokens', 'term_alpha', 'term_operator',
-                    'ht_tau'}
+                    'ht_tau',
+                    'history_probe_set', 'wrong_only_update', 'contrastive_student_mode',
+                    'cs_opd_filter', 'cs_opd_tau',
+                    'v61_srpo_lambda_grpo', 'v61_denom_ref', 'v61_queue_size',
+                    'v61_min_questions', 'v61_m0', 'v61_stale_gamma', 'v61_max_stale'}
         if not required <= steering.keys() <= required | optional:
             raise ValueError('Dynamic steering requires the operator, alpha, layer and capture context')
         if type(steering['inbatch_positive_only']) is not bool:
@@ -225,6 +251,32 @@ def validate_config(config):
                 raise ValueError('steering.ht_tau must be a positive number')
             if any(steering.get(k) is not None for k in ('apply_low_entropy_quantile', 'zeroleak_gamma', 'tangent_gamma', 'term_alpha')):
                 raise ValueError('steering.ht_tau cannot be combined with entropy gates, zeroleak/tangent, or term steering')
+        if 'history_probe_set' in steering and steering['history_probe_set'] is not None:
+            if not isinstance(steering['history_probe_set'], str) or not steering['history_probe_set'].strip():
+                raise ValueError('steering.history_probe_set must be a nonempty path')
+        if 'wrong_only_update' in steering and type(steering['wrong_only_update']) is not bool:
+            raise ValueError('steering.wrong_only_update must be a JSON boolean')
+        if 'contrastive_student_mode' in steering and steering['contrastive_student_mode'] is not None:
+            if steering['contrastive_student_mode'] not in ('measure_only', 'wrong_minus_right', 'right_minus_wrong', 'spherical_proto_neg'):
+                raise ValueError('Invalid steering.contrastive_student_mode')
+        if 'v61_srpo_lambda_grpo' in steering and steering['v61_srpo_lambda_grpo'] is not None:
+            if type(steering['v61_srpo_lambda_grpo']) not in (int, float) or float(steering['v61_srpo_lambda_grpo']) < 0.0:
+                raise ValueError('steering.v61_srpo_lambda_grpo must be a nonnegative number')
+        for k_int in ('v61_denom_ref', 'v61_queue_size', 'v61_min_questions', 'v61_max_stale'):
+            if k_int in steering and steering[k_int] is not None:
+                if type(steering[k_int]) is not int or steering[k_int] < (0 if k_int in ('v61_denom_ref', 'v61_max_stale') else 1):
+                    raise ValueError(f'Invalid steering.{k_int}')
+        if 'v61_m0' in steering and steering['v61_m0'] is not None:
+            if type(steering['v61_m0']) not in (int, float) or float(steering['v61_m0']) < 0.0:
+                raise ValueError('steering.v61_m0 must be a nonnegative number')
+        if 'v61_stale_gamma' in steering and steering['v61_stale_gamma'] is not None:
+            if type(steering['v61_stale_gamma']) not in (int, float) or not 0.0 < float(steering['v61_stale_gamma']) <= 1.0:
+                raise ValueError('steering.v61_stale_gamma must lie in (0, 1]')
+        if 'cs_opd_filter' in steering and type(steering['cs_opd_filter']) is not bool:
+            raise ValueError('steering.cs_opd_filter must be a JSON boolean')
+        if 'cs_opd_tau' in steering and steering['cs_opd_tau'] is not None:
+            if type(steering['cs_opd_tau']) not in (int, float) or float(steering['cs_opd_tau']) < 0.0:
+                raise ValueError('steering.cs_opd_tau must be a nonnegative number')
         if 'teacher_reference_rollouts' in config:
             path = config['teacher_reference_rollouts']
             if not isinstance(path, str) or not path.strip():
@@ -265,6 +317,7 @@ def training_arguments(config, mode, *, experiment, bank=None):
         score_context = config['teacher_scoring']['max_context_tokens']
     flags = {
         'config': experiment, 'run-name': config['run_name'], 'train-output-root': config['train_output_root'],
+        'resume-from': training.get('extend_from'),
         'loss': training['loss'], 'anchor-coef': training.get('anchor_coef'),
         'reference-model': training.get('reference_model'),
         'learning-rate': training['learning_rate'],
@@ -339,6 +392,28 @@ def training_arguments(config, mode, *, experiment, bank=None):
                 flags['sv-term-operator'] = steering['term_operator']
         if steering.get('ht_tau') is not None:
             flags['sv-ht-tau'] = steering['ht_tau']
+        if steering.get('history_probe_set') is not None:
+            flags['sv-history-probe-set'] = steering['history_probe_set']
+        if steering.get('contrastive_student_mode') is not None:
+            flags['sv-contrastive-student-mode'] = steering['contrastive_student_mode']
+        if steering.get('cs_opd_tau') is not None:
+            flags['sv-cs-opd-tau'] = steering['cs_opd_tau']
+        if steering.get('v61_srpo_lambda_grpo') is not None:
+            flags['v61-srpo-lambda-grpo'] = steering['v61_srpo_lambda_grpo']
+        if steering.get('v61_denom_ref') is not None:
+            flags['v61-denom-ref'] = steering['v61_denom_ref']
+        if steering.get('v61_queue_size') is not None:
+            flags['v61-queue-size'] = steering['v61_queue_size']
+        if steering.get('v61_min_questions') is not None:
+            flags['v61-min-questions'] = steering['v61_min_questions']
+        if steering.get('v61_m0') is not None:
+            flags['v61-m0'] = steering['v61_m0']
+        if steering.get('v61_stale_gamma') is not None:
+            flags['v61-stale-gamma'] = steering['v61_stale_gamma']
+        if steering.get('v61_max_stale') is not None:
+            flags['v61-max-stale'] = steering['v61_max_stale']
+        if training.get('repetition_max_pattern_size') is not None:
+            flags['repetition-max-pattern-size'] = training['repetition_max_pattern_size']
     argv = [mode]
     for flag, value in flags.items():
         if value is not None:
@@ -353,6 +428,8 @@ def training_arguments(config, mode, *, experiment, bank=None):
         'sv-per-question': method == 'dynamic' and bool(steering.get('per_question', False)),
         'no-sv-inbatch-positive-only': method == 'dynamic' and (steering.get('inbatch_positive_only', True) is False),
         'sv-apply-positive-only': method == 'dynamic' and bool(steering.get('apply_positive_only', False)),
+        'sv-wrong-only-update': method == 'dynamic' and bool(steering.get('wrong_only_update', False)),
+        'sv-cs-opd-filter': method == 'dynamic' and bool(steering.get('cs_opd_filter', False)),
         'mask-repetitive-suffix': method in ('dynamic', 'vanilla') and bool(training.get('mask_repetitive_suffix', False)),
     }
     argv.extend(f'--{flag}' for flag, enabled in switches.items() if enabled)
@@ -478,7 +555,9 @@ def main():
     if args.prepare and method == 'static' and config['schedule'] == 'formal' and config['steering']['bank'] is None:
         parser.error('Static formal --prepare requires an existing steering.bank path')
     source = prepare(baseline=method == 'vanilla', dynamic_sv=method == 'dynamic',
-                     quick=config['schedule'] == 'quick')
+                     v7_pool=config['training'].get('v7_pool', False),
+                     quick=config['schedule'] == 'quick', extend='extend_from' in config['training'],
+                     external_evaluation=config['evaluation'].get('external', False))
     env = {**os.environ, 'PYTHONPATH': os.pathsep.join((str(source), os.environ.get('PYTHONPATH', '')))}
     with ExitStack() as locks:
         experiment, bank = config_path, None

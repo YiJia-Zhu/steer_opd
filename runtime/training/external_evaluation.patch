@@ -1,0 +1,9 @@
+--- a/src/steer_opd/training/verl_plan.py
++++ b/src/steer_opd/training/verl_plan.py
+@@ -319,2 +319,6 @@
+         _, plan['evaluation'] = evaluation_rows(validation, metadata)
++    # External evaluation batches the two benchmarks with different rollout counts.
++    plan['automatic_evaluation'] = False
++    plan.pop('evaluation_response_format', None)
++    plan['external_evaluation'] = experiment['evaluation']
+     plan['implementation_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()

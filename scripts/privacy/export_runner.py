@@ -36,7 +36,7 @@ from mapping import (  # noqa: E402
     OPERATOR_MAP,
     OUTPUT_PATH_MAP,
     PLUGIN_MAP,
-    PRIVATE_HOST_AND_PATH_RE,
+    has_private_marker,
     SCHEDULE_MAP,
     SCHEMA_STRING_MAP,
     SYMBOL_MAP,
@@ -165,6 +165,15 @@ SUBSTRING_STRING_MAP: list[tuple[str, str]] = _sorted_pairs({
     "Rethinking": "BaseRuntime",
     "thunlp/OPD": "upstream/ref",
     "2602.08169": "ref_algo",
+    "v7_pool": "batch_rule",
+    "V7": "Rule-D",
+    "V6.1": "Rule-C",
+    "V6": "Rule-B",
+    "V5.1": "Rule-A",
+    "CS-OPD": "Filter-B",
+    "GRPO": "branch A",
+    "SRPO": "routing",
+    "v61_": "branch_",
     "Spherical Steering": "Norm-Preserving Op",
     "Spherical contraction": "OpM",
     "Contraction": "OpM",
@@ -586,7 +595,7 @@ def sanitize_python(source: str, src_rel: str) -> str:
             continue
 
         if ttype == tokenize.NAME:
-            if tstr in MODULE_MAP and tstr == "prepare_training_runtime":
+            if tstr in MODULE_MAP and tstr in ("prepare_training_runtime", "dapo_benchmarks"):
                 out_parts.append(MODULE_MAP[tstr])
             elif tstr in ALL_IDENT_MAP:
                 out_parts.append(ALL_IDENT_MAP[tstr])
@@ -742,6 +751,8 @@ def translate_config_dict_to_runner(cfg: dict, *, job_id: str | None = None) -> 
                 tr["loss"] = LOSS_MAP[tr["loss"]]
             if "mask_repetitive_suffix" in tr:
                 tr["mask_tail_rep"] = tr.pop("mask_repetitive_suffix")
+            if "v7_pool" in tr:
+                tr[SYMBOL_MAP["v7_pool"]] = tr.pop("v7_pool")
             out[nk] = tr
         elif k == "steering" and isinstance(v, dict):
             cal: dict = {}
@@ -749,6 +760,8 @@ def translate_config_dict_to_runner(cfg: dict, *, job_id: str | None = None) -> 
                 nsk = CAL_KEY_MAP.get(sk, sk)
                 if sk in ("operator", "term_operator") and sv in OPERATOR_MAP:
                     cal[nsk] = OPERATOR_MAP[sv]
+                elif sk == "contrastive_student_mode":
+                    cal[nsk] = SYMBOL_MAP.get(sv, sv)
                 elif sk == "variant" and sv in VARIANT_MAP:
                     cal[nsk] = VARIANT_MAP[sv]
                 else:
@@ -833,6 +846,9 @@ def _regenerate_patches(raw_tree: dict[str, tuple[str, bytes]]) -> dict[str, byt
         ("runtime/training/dynamic_sv.patch", ["runtime/training/evaluation_text.patch"]),
         ("runtime/training/actor_linear_backward.patch", ["runtime/training/evaluation_text.patch"]),
         ("runtime/training/quick_opd.patch", ["runtime/training/evaluation_text.patch"]),
+        ("runtime/training/v7.patch", ["runtime/training/evaluation_text.patch", "runtime/training/dynamic_sv.patch"]),
+        ("runtime/training/external_evaluation.patch", ["runtime/training/evaluation_text.patch"]),
+        ("runtime/training/extend.patch", ["runtime/training/evaluation_text.patch"]),
     ]
 
     result: dict[str, bytes] = {}
@@ -878,7 +894,7 @@ def _regenerate_patches(raw_tree: dict[str, tuple[str, bytes]]) -> dict[str, byt
             )
 
             diffs: list[str] = []
-            if patch_rel == "runtime/training/quick_opd.patch":
+            if Path(patch_rel).name in {"quick_opd.patch", "extend.patch", "external_evaluation.patch", "v7.patch"}:
                 # Preserve exact original hunk context sizes while anchoring against true post-prereq line numbers.
                 orig_before: dict[str, list[str]] = {}
                 for t_rel in touched:
@@ -955,7 +971,7 @@ def scan_for_leaks(target: Path) -> list[str]:
             continue
         rel = path.relative_to(target).as_posix()
         data = path.read_bytes()
-        if PRIVATE_HOST_AND_PATH_RE.search(rel.encode() + b"\n" + data):
+        if has_private_marker(rel.encode() + b"\n" + data):
             issues.append(f"Private host/path/user marker in {rel}")
         if CREDENTIAL_RE.search(data):
             issues.append(f"Credential pattern in {rel}")

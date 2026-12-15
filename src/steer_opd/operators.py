@@ -16,6 +16,8 @@ _SLERP_OPERATORS = (
     "spherical_contraction",
     "spherical_vmf_soft_axis",
     "spherical_vmf_lda_axis",
+    "spherical_vmf_lda_proj_axis",
+    "spherical_vmf_lda_proto",
 )
 
 
@@ -93,6 +95,81 @@ def spherical_vmf_lda_axis(hidden, mu_t, mu_s, alpha, kappa=30.0):
     fraction = (float(alpha) * w * theta / phi.clamp_min(eps)).clamp(0.0, 1.0)
     fraction = torch.where(valid_h & (w > 0), fraction, torch.zeros_like(fraction))
     return slerp(hidden, axis, fraction)
+
+
+def spherical_vmf_lda_proj_axis(hidden, gate_vec, theta_target, alpha):
+    """V5.1: Keep V5's 1D-LDA gate & theta angle budget, rotate along history-orthogonalized axis v_perp.
+
+    Payload encoding (zero EasySteer ConceptPair protocol changes):
+      - gate_vec     = kappa_LDA * g_k   where g_k = u_t - u_s (so u_h . gate_vec = kappa_LDA * m)
+      - theta_target = theta * v_perp    where theta = angle(u_t, u_s) and ||v_perp|| = 1
+    Exact math (V5 doc Section 7.1):
+      - w = max(0, 2 * sigmoid(u_h . gate_vec) - 1) in [0, 1]
+      - delta = alpha * w * theta
+      - phi = arccos(clamp(u_h . v_perp, -1, 1))
+      - actual rotation angle = min(delta, phi) along v_perp via norm-preserving SLERP.
+    """
+    validate_operator("spherical_vmf_lda_proj_axis", alpha)
+    if alpha == 0:
+        return hidden
+    dtype = torch.float64 if hidden.dtype == torch.float64 else torch.float32
+    eps = torch.finfo(dtype).eps
+    h = hidden.to(dtype)
+    gv = gate_vec.to(device=h.device, dtype=dtype)
+    tt = theta_target.to(device=h.device, dtype=dtype)
+    gv_norm = gv.norm()
+    theta = tt.norm()
+    if (not torch.isfinite(gv_norm) or not torch.isfinite(theta)
+            or float(gv_norm) <= eps or float(theta) <= eps):
+        return hidden
+    v_perp = tt / theta
+    h_norm = h.norm(dim=-1, keepdim=True)
+    valid_h = h_norm > eps
+    u_h = h / h_norm.clamp_min(eps)
+    kappa_margin = (u_h * gv).sum(dim=-1, keepdim=True)
+    p_t = torch.sigmoid(kappa_margin)
+    w = (2.0 * p_t - 1.0).clamp_min(0.0)
+    phi = torch.acos((u_h * v_perp).sum(dim=-1, keepdim=True).clamp(-1.0, 1.0))
+    fraction = (float(alpha) * w * theta / phi.clamp_min(eps)).clamp(0.0, 1.0)
+    fraction = torch.where(valid_h & (w > 0), fraction, torch.zeros_like(fraction))
+    return slerp(hidden, v_perp, fraction)
+
+
+def spherical_vmf_lda_proto(hidden, mu_src, mu_dst, alpha, kappa=30.0, beta=0.0):
+    """Original Spherical Steering (You et al., arXiv:2602.08169) proto-SLERP with dynamic 1D-LDA kappa.
+
+    Rotates hidden along the geodesic directly toward target prototype u_dst while preserving norm:
+      - u_src = normalize(mu_src), u_dst = normalize(mu_dst)
+      - m = u_h . (u_src - u_dst)
+      - Delta = p_src - p_dst = tanh(0.5 * kappa * m)
+      - Active strictly when Delta > beta (default 0.0); t = clamp(alpha * Delta, 0, 1)
+      - h' = ||h|| * SLERP(u_h, u_dst, t).
+    """
+    validate_operator("spherical_vmf_lda_proto", alpha)
+    if isinstance(kappa, bool) or not math.isfinite(kappa) or kappa < 0:
+        raise ValueError("vMF kappa must be finite and nonnegative")
+    if alpha == 0 or kappa == 0:
+        return hidden
+    dtype = torch.float64 if hidden.dtype == torch.float64 else torch.float32
+    eps = torch.finfo(dtype).eps
+    h = hidden.to(dtype)
+    src = mu_src.to(device=h.device, dtype=dtype)
+    dst = mu_dst.to(device=h.device, dtype=dtype)
+    sn, dn = src.norm(), dst.norm()
+    if not torch.isfinite(sn) or not torch.isfinite(dn) or float(sn) <= eps or float(dn) <= eps:
+        return hidden
+    u_src = src / sn
+    u_dst = dst / dn
+    if not torch.isfinite((u_dst - u_src).norm()) or float((u_dst - u_src).norm()) < 1e-8:
+        return hidden
+    h_norm = h.norm(dim=-1, keepdim=True)
+    valid_h = h_norm > eps
+    u_h = h / h_norm.clamp_min(eps)
+    margin = (u_h * (u_src - u_dst)).sum(dim=-1, keepdim=True)
+    delta = torch.tanh(0.5 * float(kappa) * margin)
+    fraction = (float(alpha) * delta).clamp(0.0, 1.0)
+    fraction = torch.where(valid_h & (delta > float(beta)), fraction, torch.zeros_like(fraction))
+    return slerp(hidden, u_dst, fraction)
 
 
 def slerp(hidden, direction, alpha):

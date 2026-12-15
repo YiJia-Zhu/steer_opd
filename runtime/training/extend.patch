@@ -1,0 +1,86 @@
+--- a/src/steer_opd/training/verl_entry.py
++++ b/src/steer_opd/training/verl_entry.py
+@@ -121,2 +121,4 @@
+     prepare_data(plan)
++    from steer_opd.training.resume_handover import restore_history
++    restore_history(plan)
+     atomic_json(path,plan)
+@@ -236,3 +238,3 @@
+     validate_plan(plan);s=plan['settings']
+-    if (plan.get('run_purpose')!='formal_training' or not 1<=s['total_steps']<=64
++    if (plan.get('run_purpose')!='formal_training' or not 1<=s['total_steps']<=plan['train_questions']//s['train_batch_size']
+             or s['train_batch_size']!=32 or s['rollout_n']!=4 or not s['monitor_evaluation']
+@@ -242,1 +244,1 @@
+-        raise ValueError('Fresh formal start requires the authorized 1024-question pool, at most 64 steps and batch32 x4 OPD recipe')
++        raise ValueError('Formal extension requires one training pass or less and batch32 x4 OPD')
+--- a/src/steer_opd/training/resume_handover.py
++++ b/src/steer_opd/training/resume_handover.py
+@@ -25,3 +25,13 @@
+         if source.get(name)!=plan.get(name):raise ValueError(f'Resume training question pool differs: {name}')
+-    ignore={'run_name','monitor_overlap'}
++    step = int(path.name.removeprefix('global_step_'))
++    if (source['run_purpose'] != 'formal_training' or step != source['settings']['total_steps']
++            or not step < plan['settings']['total_steps']
++            or source['settings'].get('lr_scheduler', 'constant') != 'constant'
++            or plan['settings'].get('lr_scheduler', 'constant') != 'constant'):
++        raise ValueError('Extend a completed constant-LR formal run to a later step')
++    for key in ('sv_protocol', 'sv_reference_rollouts', 'sv_history_probe', 'tokenizer_paths',
++                'verl_revision', 'sv_mode', 'baseline_method', 'p0_training'):
++        if source.get(key) != plan.get(key):
++            raise ValueError(f'Resume changes {key}')
++    ignore = {'run_name', 'total_steps', 'save_freq', 'evaluation_freq'}
+     old={k:v for k,v in source['settings'].items() if k not in ignore}
+@@ -35,3 +45,7 @@
+         return matches[0]
+-    for name in ('losses.py','verl_adapter.py','config.py','sleep_engine.py'):
++    names = ['losses.py','verl_adapter.py','config.py','sleep_engine.py','verl_trainer.py',
++             'scorer_service.py','rollout_seeds.py']
++    if source.get('sv_mode') == 'dynamic':
++        names.append('dynamic_sv.py')
++    for name in names:
+         if computation_sha(source, name) != computation_sha(plan, name):
+@@ -44,3 +58,6 @@
+             return
+-    step=int(path.name.removeprefix('global_step_'))
++    receipt = read_json(path / 'checkpoint.complete.json')
++    if (receipt['plan_binding'] != source['binding'] or receipt['step'] != step
++            or receipt['binding'] != digest({k:v for k,v in receipt.items() if k != 'binding'})):
++        raise ValueError('Source checkpoint receipt does not match the plan')
+     if not (source_root/'checkpoints/latest_checkpointed_iteration.txt').is_file():raise ValueError('Uncommitted source checkpoint')
+@@ -54,2 +71,10 @@
+            for p in required}
++    for item in required:
++        recorded = receipt['files'][str(item.relative_to(path))]
++        if files[stored_path(item)]['sha256'] != recorded['sha256']:
++            raise ValueError(f'Source checkpoint contents changed: {item}')
++    if plan.get('sv_history_probe'):
++        anchor = source_root / 'metadata/v51_s0_probe_means.pt'
++        files[stored_path(anchor)] = {'sha256':file_sha256(anchor), 'size':anchor.stat().st_size,
++                                     'mtime_ns':anchor.stat().st_mtime_ns}
+     plan['resume_source']={'checkpoint':stored_path(path),'step':step,
+@@ -58,2 +83,20 @@
+         'change':'Compatible run transfer; model, optimizer, scheduler, RNG and dataloader restored'}
++
++
++def restore_history(plan):
++    # V5.1 must measure displacement from the original student across run boundaries.
++    if not plan.get('sv_history_probe'):
++        return
++    import torch
++    from steer_opd.resumable_core import atomic_torch
++    source = plan['resume_source']
++    name = 'v51_s0_probe_means.pt'
++    anchor = (ROOT / source['source_plan']).with_name(name)
++    if file_sha256(anchor) != source['files'][stored_path(anchor)]['sha256']:
++        raise ValueError('V5.1 source anchor changed')
++    data = torch.load(anchor, map_location='cpu', weights_only=True)
++    if (data['plan_binding'] != source['plan_binding'] or data['step'] != 1
++            or data['layer'] != plan['settings']['teacher_layer'] or not data['means']):
++        raise ValueError('Invalid V5.1 anchor')
++    atomic_torch(ROOT / plan['output'] / 'metadata' / name, {**data, 'plan_binding':plan['binding']})
+ 
+@@ -73,2 +116,4 @@
+     source=plan.get('resume_source')
++    if plan.get('external_evaluation'):
++        return  # Preserve complete source checkpoints for independent reproducibility.
+     if not source or step<=source['step']:return

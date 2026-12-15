@@ -105,6 +105,8 @@ def translate_config_dict_from_runner(cfg: dict, *, registry: dict[str, dict] | 
                 tr["loss"] = REV_LOSS_MAP[tr["loss"]]
             if "mask_tail_rep" in tr:
                 tr["mask_repetitive_suffix"] = tr.pop("mask_tail_rep")
+            if SYMBOL_MAP["v7_pool"] in tr:
+                tr["v7_pool"] = tr.pop(SYMBOL_MAP["v7_pool"])
             out[mk] = tr
         elif k == "cal" and isinstance(v, dict):
             st: dict = {}
@@ -112,6 +114,8 @@ def translate_config_dict_from_runner(cfg: dict, *, registry: dict[str, dict] | 
                 msk = REV_CAL_KEY_MAP.get(sk, sk)
                 if msk in ("operator", "term_operator") and sv in REV_OPERATOR_MAP:
                     st[msk] = REV_OPERATOR_MAP[sv]
+                elif msk == "contrastive_student_mode":
+                    st[msk] = REV_SYMBOL_MAP.get(sv, sv)
                 elif msk == "variant" and sv in REV_VARIANT_MAP:
                     st[msk] = REV_VARIANT_MAP[sv]
                 else:
@@ -359,7 +363,7 @@ def render_mapping_markdown() -> str:
         "",
         "## 1. 双仓库架构与保护范围",
         "",
-        "- **主仓库（`steer_opd`，私有）**：保留完整可读代码、文档、论文调研、实验分析脚本与原始配置，**不直接推到不受信任的远端服务器**。",
+        "- **主仓库（`steer_opd`，可见性以 GitHub 实际设置为准）**：保留完整可读代码、文档、论文调研、实验分析脚本与原始配置，**不直接推到不受信任的远端服务器**。",
         "- **Runner 仓库（`steer-opd-runner`，最小脱敏运行包）**：仅包含远端 GPU 执行所需的最小代码闭包（训练、评测、教师生成、后端初始化与检查），不包含任何研究文档、历史实验配置、分析脚本或旧消融模块。",
         "- **保护维度**：",
         "  1. **最小文件集**：仅白名单内的必需脚本与模块（总计 " + str(len(MINIMAL_FILE_MAP)) + " 个核心文件 + tokenizer 元数据）。",
@@ -416,7 +420,7 @@ def render_mapping_markdown() -> str:
         "",
         "### 2.4 远端 188 首次切换脱敏 Runner 注意事项",
         "",
-        "1. 拉取新版 `steer-opd-runner` 到 `/home/zhenning/data/running/baselines_v2`。",
+        "1. 拉取新版 `steer-opd-runner` 到 `~/data/running/baselines_v2`。",
         "2. 刷新轻量插件入口元数据 `.runtime/rt-plugin/rt_core_plugin-0.1.dist-info/`（无需重装 `.venv-easysteer` 或 `.venv-opd` 内的任何大包）。",
         "3. `scripts/run_gen.slurm` 默认使用 `RT_GEN_PYTHON`（若未设置可指定为节点现有 `.venv-dapo-teacher/bin/python`）。",
         "",

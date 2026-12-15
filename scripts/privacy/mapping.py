@@ -10,6 +10,7 @@ Every table in this module is strictly bijective (1-to-1) so that:
 
 from __future__ import annotations
 
+import hashlib
 import re
 
 # ---------------------------------------------------------------------------
@@ -18,6 +19,11 @@ import re
 # Only files strictly required for remote GPU execution (OPD training,
 # evaluation, teacher rollout generation, and runtime bootstrap/check).
 MINIMAL_FILE_MAP: dict[str, str] = {
+    "scripts/dapo_benchmarks.py": "scripts/eval_tasks.py",
+    "runtime/training/v7.py": "runtime/engine/batch_rule.py",
+    "runtime/training/v7.patch": "runtime/engine/batch_rule.patch",
+    "runtime/training/extend.patch": "runtime/engine/continue_run.patch",
+    "runtime/training/external_evaluation.patch": "runtime/engine/eval_sep.patch",
     ".gitignore": ".gitignore",
     # Config templates (sanitized at export time)
     "configs/ablation.json": "configs/templates/base_env.json",
@@ -153,6 +159,8 @@ def build_module_map() -> dict[str, str]:
         "steer_opd.training.dynamic_sv": "rt_core.engine.batch_cal",
         "steer_opd.training.actor_linear_backward": "rt_core.engine.linear_bwd",
         "prepare_training_runtime": "prep_runtime",
+        "steer_opd.training.v7": "rt_core.engine.batch_rule",
+        "dapo_benchmarks": "eval_tasks",
         "run_full_pipeline": "full_pipeline_stub",
     }
     for src_rel, dst_rel in MINIMAL_FILE_MAP.items():
@@ -169,6 +177,10 @@ MODULE_MAP: dict[str, str] = build_module_map()
 # 3. Plugin, algorithm IDs, operators, methods, schedules, losses, variants
 # ---------------------------------------------------------------------------
 PLUGIN_MAP: dict[str, str] = {
+    "steer_opd_spherical_vmf_lda_proj_axis": "rt_op_12",
+    "_steer_opd_spherical_vmf_lda_proj_axis": "_rt_op_12_flag",
+    "steer_opd_spherical_vmf_lda_proto": "rt_op_13",
+    "_steer_opd_spherical_vmf_lda_proto": "_rt_op_13_flag",
     "steer-opd-easysteer-plugin": "rt-core-plugin",
     "steer_opd_easysteer_plugin": "rt_core_plugin",
     "steer_opd_static": "rt_core_hooks",
@@ -197,6 +209,8 @@ PLUGIN_MAP: dict[str, str] = {
 }
 
 OPERATOR_MAP: dict[str, str] = {
+    "spherical_vmf_lda_proj_axis": "op_n",
+    "spherical_vmf_lda_proto": "op_o",
     "slerp": "op_a",
     "additive": "op_b",
     "norm_add": "op_c",
@@ -244,6 +258,61 @@ VARIANT_MAP: dict[str, str] = {
 # 4. Python function, class, constant symbols (identifiers)
 # ---------------------------------------------------------------------------
 SYMBOL_MAP: dict[str, str] = {
+    "_opd_vocab_size": "_rt_vocab_size",
+    "_opd_valid_output_ids": "_rt_valid_output_ids",
+    "_opd_valid_output_mask": "_rt_valid_output_mask",
+    "neg_opd_trajs": "branch_b_trajs",
+    "neg_opd_tokens": "branch_b_tokens",
+    "sv_protocol": "cal_proto",
+    "_sv_teacher_passing_qids": "_cal_ref_ids",
+    "_sv_classify_wrong": "_cal_classify",
+    "_sv_train_gold": "_cal_gold",
+    "cs_opd_tau": "filter_cut",
+    "cs_opd_filter": "filter_on",
+    "contrastive_student_mode": "item_group",
+    "capture_student_contrastive_means": "collect_group_means",
+    "capture_student_contrastive_units": "collect_group_units",
+    "contrastive_wrong_right_direction": "compute_group_delta",
+    "v7_pool": "batch_rule",
+    "apply_v7": "adjust_batch",
+    "pooled_advantage": "adjust_value",
+    "v7_verified_likelihood_pool": "proto_batch_4",
+    "raw_positive_penalty": "metric_b1",
+    "pooled_positive_penalty": "metric_b2",
+    "raw_failed_penalty": "metric_b3",
+    "pooled_failed_penalty": "metric_b4",
+    "SPHERICAL_VMF_LDA_PROJ_AXIS_ALGORITHM": "ALGO_OP_12",
+    "SPHERICAL_VMF_LDA_PROTO_ALGORITHM": "ALGO_OP_13",
+    "apply_v61_srpo_routing": "route_batch",
+    "build_wrong_only_masks": "mask_selected",
+    "capture_cs_opd_loo_projections": "collect_item_vals",
+    "compute_cs_opd_loo_directions": "compute_item_vals",
+    "cs_opd_filter_stats": "ev_batch_filter",
+    "cs_opd_loo_binary_filter_v6": "proto_batch_2",
+    "cs_opd_loo_direction": "batch_vec",
+    "cs_opd_proj": "batch_val",
+    "cs_opd_proj_sha256": "batch_val_sha256",
+    "cs_opd_teacher_loo_capture": "ph_batch_val",
+    "lambda_grpo": "branch_weight",
+    "pos_grpo_tokens": "branch_a_tokens",
+    "pos_grpo_trajectories": "branch_a_trajectories",
+    "pos_grpo_trajs": "branch_a_trajs",
+    "sample_routed_spherical_cs_opd_v61": "proto_batch_3",
+    "spherical_proto_neg": "grp_03",
+    "srpo_stats": "route_stats",
+    "student_contrastive_wrong_only_v6": "proto_batch_1",
+    "sv_history_probe": "cal_history",
+    "v51_history_probe_read": "ph_read_hist",
+    "v51_s0_probe_means": "history_anchor",
+    "v61_lambda": "branch_w",
+    "v61_queue": "batch_queue",
+    "v61_srpo_routing_stats": "ev_route",
+    "wrong_only": "select_rows",
+    "wrong_only_mask_stats": "ev_batch_mask",
+    "wrong_only_trajectories": "selected_rows",
+    "SlidingContrastiveQueue": "BatchQueue",
+    "wrong_minus_right": "grp_01",
+    "right_minus_wrong": "grp_02",
     # Plugin constants & classes
     "NORM_ADD_ALGORITHM": "ALGO_OP_02",
     "DEFICIT_SLERP_ALGORITHM": "ALGO_OP_03",
@@ -361,6 +430,18 @@ TOP_CONFIG_KEY_MAP: dict[str, str] = {
 
 # Keys inside the "steering" -> "cal" dict (main -> runner)
 CAL_KEY_MAP: dict[str, str] = {
+    "history_probe_set": "p_hset",
+    "wrong_only_update": "p_sel",
+    "contrastive_student_mode": "p_grp",
+    "cs_opd_filter": "p_filt",
+    "cs_opd_tau": "p_cut",
+    "v61_srpo_lambda_grpo": "p_bwt",
+    "v61_denom_ref": "p_den",
+    "v61_queue_size": "p_qsz",
+    "v61_min_questions": "p_min",
+    "v61_m0": "p_off",
+    "v61_stale_gamma": "p_age",
+    "v61_max_stale": "p_max",
     "operator": "op",
     "alpha": "w",
     "teacher_layer": "layer_id",
@@ -401,6 +482,18 @@ CAL_KEY_MAP: dict[str, str] = {
 
 # CLI flags (main -> runner, without leading '--' so both '--flag' and 'flag' are unambiguous)
 CLI_FLAG_MAP: dict[str, str] = {
+    "sv-history-probe-set": "cal-hset",
+    "sv-wrong-only-update": "cal-sel",
+    "sv-contrastive-student-mode": "cal-grp",
+    "sv-cs-opd-filter": "cal-filt",
+    "sv-cs-opd-tau": "cal-cut",
+    "v61-srpo-lambda-grpo": "cal-bwt",
+    "v61-denom-ref": "cal-den",
+    "v61-queue-size": "cal-qsz",
+    "v61-min-questions": "cal-min",
+    "v61-m0": "cal-off",
+    "v61-stale-gamma": "cal-age",
+    "v61-max-stale": "cal-max",
     "dynamic-sv": "mode-b",
     "baseline": "mode-a",
     "quick": "fast",
@@ -570,11 +663,23 @@ EVENT_MAP: dict[str, str] = {
 # ---------------------------------------------------------------------------
 # 9. Strict leak-detection rules applied to EVERY exported runner file
 # ---------------------------------------------------------------------------
-PRIVATE_HOST_AND_PATH_RE = re.compile(
-    rb"(?:/(?:home|data/[0-9]+[TG]|local_nvme)/|\b(?:129\.211\.14\.188|1\.15\.156\.186|"
-    rb"xiegr|zhenning|234SafeSim)\b)",
-    re.IGNORECASE,
-)
+PRIVATE_HOST_AND_PATH_RE = re.compile(rb"/(?:home|data/[0-9]+[TG]|local_nvme)/", re.IGNORECASE)
+# Keep the host and account denylist out of the published source.
+_PRIVATE_IDENTIFIERS = {
+    "0aba8fda058aa9007092759a8e6b88eec6a4379164a50c4188143992ad624493",
+    "7a39db6d856b8dcbea3f3f044f2ecb00044715c629df6eb14e68764e19893de7",
+    "590e62a9a3dddac7b2eed7bb2568b5fbe2ebe9d005a6e73a1b513a9966de5010",
+    "b462c6d17f145bca7eb2dd1e8cf04652c2d35c7fc5058deb3d12f2ce15f5df7a",
+    "1adf9fd6a6e5743eeedda92da5914e54f3c14986a9c0b8abf4005a4e7aa3d412",
+}
+
+
+def has_private_marker(data: bytes) -> bool:
+    if PRIVATE_HOST_AND_PATH_RE.search(data):
+        return True
+    candidates = re.findall(rb"\b(?:\d{1,3}(?:\.\d{1,3}){3}|[a-zA-Z0-9]{5,16})\b", data)
+    return any(hashlib.sha256(token.lower()).hexdigest() in _PRIVATE_IDENTIFIERS for token in set(candidates))
+
 
 CREDENTIAL_RE = re.compile(
     rb"-----BEGIN (?:OPENSSH|RSA|EC|DSA|ENCRYPTED) PRIVATE KEY-----"
@@ -586,6 +691,8 @@ CREDENTIAL_RE = re.compile(
 # (excluding third-party library names like `easysteer` / `vllm.model_hooks.steering` which
 # are imported from the installed wheel).
 FORBIDDEN_RESEARCH_TERMS: tuple[str, ...] = (
+    "v7_pool", "apply_v7", "V7", "v61_", "v51_", "V6.1", "V5.1", "cs_opd", "srpo", "lambda_grpo",
+    "spherical_proto_neg", "wrong_minus_right", "right_minus_wrong", "pooled_advantage",
     "steer_opd",
     "steer-opd",
     "STEER_OPD",

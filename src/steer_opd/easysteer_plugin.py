@@ -4,7 +4,14 @@ The fork's registry and authoring capabilities both need the same name.
 Use split mode: this plugin does not claim a full-graph Slerp kernel.
 """
 
-from steer_opd.operators import slerp, spherical_contraction, spherical_vmf_lda_axis, validate_operator
+from steer_opd.operators import (
+    slerp,
+    spherical_contraction,
+    spherical_vmf_lda_axis,
+    spherical_vmf_lda_proj_axis,
+    spherical_vmf_lda_proto,
+    validate_operator,
+)
 
 
 ALGORITHM = "steer_opd_slerp"
@@ -18,6 +25,8 @@ SPHERICAL_CONTRACTION_ALGORITHM = "steer_opd_spherical_contraction"
 SPHERICAL_VMF_AXIS_ALGORITHM = "steer_opd_spherical_vmf_axis"
 SPHERICAL_VMF_SOFT_AXIS_ALGORITHM = "steer_opd_spherical_vmf_soft_axis"
 SPHERICAL_VMF_LDA_AXIS_ALGORITHM = "steer_opd_spherical_vmf_lda_axis"
+SPHERICAL_VMF_LDA_PROJ_AXIS_ALGORITHM = "steer_opd_spherical_vmf_lda_proj_axis"
+SPHERICAL_VMF_LDA_PROTO_ALGORITHM = "steer_opd_spherical_vmf_lda_proto"
 
 
 def register():
@@ -191,6 +200,9 @@ def register():
             def _transform(self, hidden_state, params):
                 if self.alpha == 0:
                     return hidden_state
+                if target_mode == "lda_theta_proj_axis":
+                    # V5.1: h1 = kappa * (u_t - u_s), h2 = theta * v_perp (||v_perp|| = 1).
+                    return spherical_vmf_lda_proj_axis(hidden_state, params["h1"], params["h2"], self.alpha)
                 dtype = torch.float64 if hidden_state.dtype == torch.float64 else torch.float32
                 h = hidden_state.to(dtype)
                 mu_t = params["h1"].to(device=h.device, dtype=dtype)
@@ -209,6 +221,12 @@ def register():
                     if not torch.isfinite(mu_t.norm()) or dyn_kappa <= 0.0:
                         return hidden_state
                     return spherical_vmf_lda_axis(hidden_state, mu_t, mu_s, self.alpha, kappa=dyn_kappa)
+                if target_mode == "lda_proto":
+                    # V6.1: Original Spherical Steering proto-SLERP with dynamic 1D-LDA kappa carried by ||h1||.
+                    dyn_kappa = float(mu_t.norm().item())
+                    if not torch.isfinite(mu_t.norm()) or dyn_kappa <= 0.0:
+                        return hidden_state
+                    return spherical_vmf_lda_proto(hidden_state, mu_t, mu_s, self.alpha, kappa=dyn_kappa)
                 if target_mode == "contraction":
                     return spherical_contraction(hidden_state, diff_u, self.alpha)
                 # Signed vMF log-odds: positive when h is closer to teacher prototype u_t than student prototype u_s.
@@ -245,5 +263,13 @@ def register():
     _register_spherical_vmf(
         SPHERICAL_VMF_LDA_AXIS_ALGORITHM, "_steer_opd_spherical_vmf_lda_axis",
         target_mode="lda_theta_axis", gate_mode="relu", kappa=None,
+    )
+    _register_spherical_vmf(
+        SPHERICAL_VMF_LDA_PROJ_AXIS_ALGORITHM, "_steer_opd_spherical_vmf_lda_proj_axis",
+        target_mode="lda_theta_proj_axis", gate_mode="relu", kappa=None,
+    )
+    _register_spherical_vmf(
+        SPHERICAL_VMF_LDA_PROTO_ALGORITHM, "_steer_opd_spherical_vmf_lda_proto",
+        target_mode="lda_proto", gate_mode="relu", kappa=None,
     )
     return True

@@ -1,0 +1,65 @@
+"""Properties of the verified ratio rule on the actual OPD response mask."""
+import json
+import math
+from pathlib import Path
+from types import SimpleNamespace
+import sys
+
+import pytest
+import torch
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'runtime/training'))
+sys.path.insert(0, str(ROOT / 'scripts'))
+from v7 import apply_v7, pooled_advantage
+from run_opd import validate_config
+
+
+def test_ratio_limits_and_gradient():
+    raw = torch.tensor([[-1000., 0., 1000.]] * 2, requires_grad=True)
+    a = pooled_advantage(raw, torch.tensor([[True], [False]]), torch.tensor([[0.5], [0.5]]))
+    assert not a.requires_grad and torch.isfinite(a).all()
+    expected = torch.tensor([[0., math.log(2.), 1000.], [-1000., 0., 1000.]]) - math.log(1.5)
+    torch.testing.assert_close(a, expected)
+
+
+def test_grouping_and_mask():
+    raw = torch.tensor([[0., 1., -3.], [0., 1., -3.], [-1., 0., 2.], [0., -4., 1.]])
+    mask = torch.tensor([[1, 1, 0], [1, 0, 0], [1, 1, 1], [1, 1, 0]])
+    batch = SimpleNamespace(batch={'advantages': raw, 'response_mask': mask})
+    rows = [dict(question_id=q, sv_student_positive=y) for q, y in zip('abab', [True, False, False, False])]
+    stats = apply_v7(batch, rows, group_size=2)
+    assert (stats['questions'], stats['mixed_questions'], stats['successful_rollouts']) == (2, 1, 1)
+    expected = raw.clone()
+    expected[0] = torch.nn.functional.softplus(raw[0])
+    expected[[0, 2]] -= math.log(1.5)
+    expected *= mask
+    for name in ('returns', 'advantages', 'token_level_rewards', 'token_level_scores'):
+        torch.testing.assert_close(batch.batch[name], expected)
+    torch.testing.assert_close(batch.batch['response_mask'], mask)
+
+
+@pytest.mark.parametrize('bad', ['rows', 'group', 'labels', 'nonfinite'])
+def test_reject_bad_batches(bad):
+    x = torch.ones((4, 2))
+    batch = SimpleNamespace(batch={'advantages': x, 'response_mask': torch.ones_like(x)})
+    rows = [dict(question_id='a', sv_student_positive=False) for _ in range(4)]
+    if bad == 'rows':
+        rows.pop()
+    elif bad == 'group':
+        rows[-1]['question_id'] = 'b'
+    elif bad == 'labels':
+        rows[-1]['sv_student_positive'] = None
+    else:
+        x[0, 0] = math.nan
+    with pytest.raises(ValueError):
+        apply_v7(batch, rows, group_size=4)
+
+
+def test_validate_twice_and_reject_mixed_methods():
+    cfg = json.loads((ROOT / 'configs/opd/dapo_tpass_v7_step2.json').read_text())
+    validate_config(cfg)
+    validate_config(cfg)
+    cfg['steering']['wrong_only_update'] = True
+    with pytest.raises(ValueError):
+        validate_config(cfg)

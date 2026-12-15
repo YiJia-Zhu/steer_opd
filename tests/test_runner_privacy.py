@@ -42,6 +42,9 @@ def test_config_roundtrip_on_real_configs():
         ROOT / "configs/opd/dapo_vanilla_quick_step2_lr1e5_maskrep.json",
         ROOT / "configs/opd/dapo_quick_sphvmf_axis_l35_a020_full.json",
         *SPHERICAL_CONFIGS,
+        ROOT / "configs/opd/dapo_tpass_vanilla_step2.json",
+        ROOT / "configs/opd/dapo_tpass_v7_step2.json",
+        ROOT / "configs/opd/dapo_tpass_v7_step24.json",
         ROOT / "configs/opd/dapo_tusteer_quick_step2_lr1e5_slerp008_ht05_maskrep.json",
         ROOT / "configs/opd/dapo_v4_1b_formal_step24_lr1e6_q80_slerp005_maskrep.json",
         ROOT / "configs/opd/dapo_gf_dualsv_quick_step2_lr1e5_def010_term008_maskrep.json",
@@ -145,11 +148,13 @@ def test_export_runner_and_cpu_check(tmp_path: Path):
     )
     subprocess.run([py, "-c", check_code], cwd=exported, env=env, check=True)
 
+    subprocess.run([py, "scripts/run_eval_suite.py", "--help"], cwd=exported, env=env, check=True,
+                   capture_output=True)
     # End-to-end CPU `--check` dry-run on translated dynamic and vanilla configs
     # using synthetic 1024-question pool & benchmark fixtures inside the exported runner.
     train_dir = exported / "local/train"
     train_dir.mkdir(parents=True)
-    questions = [{"id": f"q{i:04d}", "question": f"Compute {i} + 1."} for i in range(1024)]
+    questions = [{"id": f"q{i:04d}", "question": f"Compute {i} + 1.", "answer": str(i+1)} for i in range(1024)]
     (train_dir / "questions_source.json").write_text(json.dumps(questions))
     math_dir = exported / "assets/datasets/MATH-500"
     math_dir.mkdir(parents=True)
@@ -174,6 +179,9 @@ def test_export_runner_and_cpu_check(tmp_path: Path):
         ROOT / "configs/opd/dapo_quick_sphvmf_axis_l35_a020_full.json",
         ROOT / "configs/opd/dapo_spherical_vmf_axis_step24_lr1e6_l35_a020_pref512_full_maskrep.json",
         *SPHERICAL_CONFIGS,
+        ROOT / "configs/opd/dapo_tpass_vanilla_step2.json",
+        ROOT / "configs/opd/dapo_tpass_v7_step2.json",
+        ROOT / "configs/opd/dapo_tpass_v7_step24.json",
     ):
         if not src_cfg_path.is_file():
             continue

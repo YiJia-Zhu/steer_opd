@@ -1,0 +1,46 @@
+--- a/src/steer_opd/training/verl_plan.py
++++ b/src/steer_opd/training/verl_plan.py
+@@ -368,4 +368,8 @@
+               for p in inputs}
+     deployment = asdict(settings)
++    if experiment['training'].get('v7_pool') is not True or settings.alpha != 0 or loss.loss_type != 'traditional_opd':
++        raise ValueError('V7 requires an unsteered teacher and sampled OPD')
++    if any(not str(q.get('answer', '')).strip() for q in original):
++        raise ValueError('V7 requires a gold answer for every training question')
+     if settings.sv_frozen_bank is not None:
+         cf_layers = list(settings.sv_teacher_layers) if settings.sv_teacher_layers is not None else [settings.teacher_layer]
+@@ -457,4 +461,8 @@
+         reference = {'sv_probe': probe_meta}
+         reference_phase = 'fused_clean_probe_generation'
++    elif experiment['training'].get('v7_pool'):
++        sv_protocol = 'v7_verified_likelihood_pool'
++        reference = {}
++        reference_phase = 'inbatch_grade'
+     elif settings.sv_contrastive_student_mode is not None or settings.sv_wrong_only_update or settings.sv_cs_opd_filter or settings.v61_srpo_lambda_grpo is not None:
+         if settings.v61_srpo_lambda_grpo is not None or settings.sv_contrastive_student_mode == 'spherical_proto_neg':
+@@ -560,4 +568,6 @@
+             'execution_hold': experiment.get('execution_hold'), 'training_started': False,
+             'gpu_training_acceptance': 'pending'}
++    plan.update(steering_role=None, direction=None,
++                phase_order=['student_rollout', 'inbatch_grade', 'frozen_scoring', 'v7_pool', 'student_update'])
+     if single_gpu:
+         plan['gpu_residency'] = 'sleep_teacher_and_offload_student_between_steps'
+--- a/src/steer_opd/training/verl_trainer.py
++++ b/src/steer_opd/training/verl_trainer.py
+@@ -85,5 +85,6 @@
+             self._sv_teacher_passing_qids = None
+             self._sv_classify_wrong = bool(
+-                self.steer_plan['settings'].get('sv_wrong_only_update')
++                self.steer_plan.get('sv_protocol') == 'v7_verified_likelihood_pool'
++                or self.steer_plan['settings'].get('sv_wrong_only_update')
+                 or self.steer_plan['settings'].get('sv_contrastive_student_mode')
+                 or self.steer_plan['settings'].get('sv_cs_opd_filter')
+@@ -190,4 +191,8 @@
+                 training_masks=masks, allow_empty=(wrong_only or cs_filter or v61_lambda is not None),
+             )
++            if self.steer_plan['sv_protocol'] == 'v7_verified_likelihood_pool':
++                from steer_opd.training.v7 import apply_v7
++                stats = apply_v7(batch, rows, group_size=self.steer_plan['settings']['rollout_n'])
++                event(self.log_folder, 'v7_pool', step=self.global_steps, **stats)
+             if v61_lambda is not None:
+                 from steer_opd.training.dynamic_sv import apply_v61_srpo_routing

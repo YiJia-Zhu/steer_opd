@@ -28,7 +28,10 @@ def contents(directory):
     }
 
 
-def prepare(*, baseline=False, dynamic_sv=False, quick=False):
+def prepare(*, baseline=False, dynamic_sv=False, quick=False, extend=False, external_evaluation=False,
+            v7_pool=False):
+    if v7_pool and (baseline or not dynamic_sv):
+        raise ValueError('V7 requires the in-batch grading runtime')
     cache_name = 'baselines' if baseline else 'training'
     cache = ROOT / '.runtime' / ('quick_opd' if quick else cache_name)
     cache.mkdir(parents=True, exist_ok=True)
@@ -47,11 +50,20 @@ def prepare(*, baseline=False, dynamic_sv=False, quick=False):
         if dynamic_sv:
             patches.append(DYNAMIC_SV_PATCH)
             shutil.copyfile(DYNAMIC_SV_PATCH.with_name('dynamic_sv.py'), package / 'training' / 'dynamic_sv.py')
+        if v7_pool:
+            patches.append(DYNAMIC_SV_PATCH.with_name('v7.patch'))
+            shutil.copyfile(DYNAMIC_SV_PATCH.with_name('v7.py'), package / 'training' / 'v7.py')
         if baseline or dynamic_sv:
             patches.append(ACTOR_PATCH)
             shutil.copyfile(ACTOR_PATCH.with_suffix('.py'), package / 'training' / 'actor_linear_backward.py')
         if quick:
             patches.append(QUICK_PATCH)
+        if extend or external_evaluation:
+            if quick or not (baseline or dynamic_sv):
+                raise ValueError('External evaluation requires formal vanilla or dynamic OPD')
+            patches.append(ROOT / 'runtime/training/external_evaluation.patch')
+        if extend:
+            patches.append(ROOT / 'runtime/training/extend.patch')
         for patch in patches:
             subprocess.run(['patch', '--batch', '--forward', '--fuzz=0', '--no-backup-if-mismatch',
                             '-s', '-p1', '-i', str(patch)], cwd=build, check=True)
