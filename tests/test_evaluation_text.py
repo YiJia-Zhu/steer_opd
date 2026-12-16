@@ -96,6 +96,7 @@ def test_real_verl_validation_saves_every_unpadded_answer_once(tmp_path, monkeyp
 
     trainer.steer_plan = {'output': str(tmp_path), 'evaluation_response_format': FORMAT}
     trainer.global_steps = 16
+    trainer.single_gpu = False  # This validation fixture has no shared-device checkpoint manager.
     trainer.log_folder = tmp_path / 'logs'
     trainer.handover = SimpleNamespace(require_student=lambda: None)
     trainer.use_rm = False

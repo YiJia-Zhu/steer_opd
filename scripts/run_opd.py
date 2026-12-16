@@ -28,6 +28,8 @@ def validate_config(config):
     ):
         raise ValueError('filtered_training is a boolean option for dynamic and vanilla quick OPD')
     training, evaluation = config['training'], config['evaluation']
+    if 'actor_rope_fp32' in training and (type(training['actor_rope_fp32']) is not bool or method == 'static'):
+        raise ValueError('actor_rope_fp32 requires a boolean and a vanilla or dynamic run')
     if 'v7_pool' in training and type(training['v7_pool']) is not bool and training['v7_pool'] not in ('smooth', 'odds', 'ties'):
         raise ValueError('training.v7_pool must be a boolean, "smooth", "odds" or "ties"')
     if training.get('v7_pool'):

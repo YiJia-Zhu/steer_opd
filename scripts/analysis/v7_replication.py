@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 from dapo_compare import paired
 
 OUT = ROOT / 'outputs/step_6_summary/v7'
-PANELS = {'replication': ('v72', 160, 96), 'trial73': ('v73', 256, 32)}
+PANELS = {'replication': ('v72', 160, 96), 'trial73': ('v73', 256, 32), 'trial74': ('v74', 288, 32)}
 
 
 def read(path):

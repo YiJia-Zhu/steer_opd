@@ -68,6 +68,7 @@ def training_inputs(run, step):
     plan = json.loads((root/'plan.json').read_text())
     config = json.loads((root/'verl_config.json').read_text())
     spec = {k: plan[k] for k in ('seed','training_loss','sampling_policy','verl_revision','request_seed_policy')}
+    spec['actor_rope_fp32'] = plan.get('actor_rope_fp32', False)
     spec['models'] = plan['assets']['model_content_ids']
     spec['settings'] = {k: plan['settings'][k] for k in ('learning_rate','train_batch_size','rollout_n',
         'presence_penalty','max_response_length','mask_repetitive_suffix','score_max_model_len',

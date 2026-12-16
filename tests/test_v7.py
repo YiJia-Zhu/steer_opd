@@ -133,3 +133,43 @@ def test_tie_credit_is_the_mean_of_three_comparisons(wins):
         local = torch.tanh(raw[i].detach()/2)
         expected = sum((y[i]-y[j]) if y[i]!=y[j] else local for j in range(4) if j!=i)/3
         torch.testing.assert_close(credit[i],expected*mask[i])
+
+
+def test_default_rope_keeps_positions_distinct_and_preserves_other_models():
+    from actor_linear_backward import configure_actor_rope
+    from transformers import Qwen3Config
+    from transformers.models.qwen3.modeling_qwen3 import Qwen3RotaryEmbedding
+    config = Qwen3Config(head_dim=128, rope_parameters={'rope_type':'default','rope_theta':1_000_000.})
+    actor, ref = Qwen3RotaryEmbedding(config), Qwen3RotaryEmbedding(config)
+    native_forward = type(ref).forward
+    configure_actor_rope(actor)
+    dummy = torch.empty(1, dtype=torch.bfloat16)
+    positions = torch.tensor([[0, 2047, 2048, 2049, 8192, 8193, 16384, 16385]])
+    expected = ref(dummy, positions)
+    with torch.autocast('cpu',dtype=torch.bfloat16):
+        got = actor(dummy, positions)
+    for x,y in zip(expected, got, strict=True):
+        torch.testing.assert_close(x, y, atol=0, rtol=0)
+        assert y.dtype == dummy.dtype and y[0,2,0]!=y[0,3,0] and y[0,4,0]!=y[0,5,0]
+    assert ref.forward.__func__ is native_forward
+    with pytest.raises(ValueError):
+        configure_actor_rope(torch.nn.ModuleList([ref, actor]))
+    actor.rope_type = 'dynamic'
+    with pytest.raises(ValueError):
+        configure_actor_rope(actor)
+
+
+def test_consensus_median_preserves_shared_changes():
+    sys.path.insert(0, str(ROOT / 'scripts/analysis'))
+    from v7_consensus import consensus, reference_question
+    x = torch.tensor([2., 4., -2., -8., 1., 0., -1.], requires_grad=True)
+    y = torch.tensor([4., 2., -8., -2., -1., 2., 0.])
+    got = consensus(x,y)
+    assert not got.requires_grad
+    torch.testing.assert_close(got,torch.tensor([2., 2., -2., -2., 0., 0., 0.]))
+    torch.testing.assert_close(got,consensus(y,x))
+    with pytest.raises(ValueError):
+        consensus(x, y[:-1])
+    with pytest.raises(ValueError):
+        consensus(x, y*torch.nan)
+    assert reference_question('q','0').endswith('0.')
