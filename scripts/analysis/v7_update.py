@@ -19,7 +19,7 @@ STUDENT = ROOT / 'assets/models/Qwen3-4B'
 SOURCE = DATA / 'v6_cs_opd_tau_calib32/student_rollouts.pt'
 
 
-def inputs():
+def inputs(*, smooth=False):
     cache = torch.load(OUT / 'probe32.pt', map_location='cpu', weights_only=True)
     assert cache['source_sha'] == sha256(SOURCE.read_bytes()).hexdigest()
     rows = torch.load(SOURCE, map_location='cpu', weights_only=True)['records']
@@ -30,8 +30,9 @@ def inputs():
     mask = pad([r['mask'] for r in cache['rows']], batch_first=True)
     batch = SimpleNamespace(batch={'advantages': raw, 'response_mask': mask})
     labels = [dict(question_id=r['question_id'], sv_student_positive=r['label']=='positive') for r in rows]
-    metrics = apply_v7(batch, labels, group_size=4)
-    return rows, mask, dict(vanilla=raw, v7=batch.batch['advantages']), metrics
+    metrics = apply_v7(batch, labels, group_size=4, smooth=smooth)
+    method = 'v71' if smooth else 'v7'
+    return rows, mask, {'vanilla': raw, method: batch.batch['advantages']}, metrics
 
 
 def held_out(tok, ids):
@@ -126,11 +127,15 @@ def compare(a, b):
 
 
 def main():
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--smooth', action='store_true')
+    args = parser.parse_args()
     require_gpu()
     torch.cuda.set_per_process_memory_fraction(float(os.environ.get('V7_MEMORY_FRACTION', '0.55')))
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.manual_seed(42)
-    rows, mask, variants, metrics = inputs()
+    rows, mask, variants, metrics = inputs(smooth=args.smooth)
     tokenizer = AutoTokenizer.from_pretrained(STUDENT, local_files_only=True)
     held = held_out(tokenizer, {r['question_id'] for r in rows})
     print(metrics, flush=True)
@@ -148,7 +153,7 @@ def main():
                 result = compare(out['probes'][method], out['probes'][other])
                 out['comparison'][f'{method}_minus_{other}'] = result
                 print(method, other, result, flush=True)
-        atomic_json(OUT / 'update32.json', out)
+        atomic_json(OUT / ('update32_v71.json' if args.smooth else 'update32.json'), out)
         del model
         torch.cuda.empty_cache()
 

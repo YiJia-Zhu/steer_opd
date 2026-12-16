@@ -28,8 +28,8 @@ def validate_config(config):
     ):
         raise ValueError('filtered_training is a boolean option for dynamic and vanilla quick OPD')
     training, evaluation = config['training'], config['evaluation']
-    if 'v7_pool' in training and type(training['v7_pool']) is not bool:
-        raise ValueError('training.v7_pool must be a boolean')
+    if 'v7_pool' in training and type(training['v7_pool']) is not bool and training['v7_pool'] != 'smooth':
+        raise ValueError('training.v7_pool must be a boolean or "smooth"')
     if training.get('v7_pool'):
         if (method != 'dynamic' or training['loss'] != 'traditional_opd'
                 or not isinstance(config['steering'], dict)
@@ -555,7 +555,7 @@ def main():
     if args.prepare and method == 'static' and config['schedule'] == 'formal' and config['steering']['bank'] is None:
         parser.error('Static formal --prepare requires an existing steering.bank path')
     source = prepare(baseline=method == 'vanilla', dynamic_sv=method == 'dynamic',
-                     v7_pool=config['training'].get('v7_pool', False),
+                     v7_pool=bool(config['training'].get('v7_pool', False)),
                      quick=config['schedule'] == 'quick', extend='extend_from' in config['training'],
                      external_evaluation=config['evaluation'].get('external', False))
     env = {**os.environ, 'PYTHONPATH': os.pathsep.join((str(source), os.environ.get('PYTHONPATH', '')))}

@@ -619,6 +619,7 @@ SCHEMA_STRING_MAP: dict[str, str] = {
     "steer_verl_training_shared_two_gpu_v8": "rt_plan_s2_v8",
     "compass_a4_shared_text_span_mean_native_logp_v1": "align_span_v1",
     "actual_S-T_global_steered_teacher": "ref_mode_c",
+    "actual_S-T_dynamic_steered_teacher": "ref_mode_d",
     "dynamic_S-T_per_step_steered_teacher": "ref_mode_b",
     "teacher_space_student_minus_teacher_reference_per_step_v1": "proto_step_v1",
     "teacher_space_clean_probe64_fused_ema_v3": "proto_aux_v3",

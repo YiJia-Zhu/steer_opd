@@ -23,6 +23,18 @@ def test_ratio_limits_and_gradient():
     torch.testing.assert_close(a, expected)
 
 
+def test_smoothed_ratio_limits_and_fixed_points():
+    raw = torch.tensor([[-1000., 0., 1000.]] * 2, requires_grad=True)
+    rewards = torch.tensor([[True], [False]])
+    a = pooled_advantage(raw, rewards, torch.full((2, 1), .5), smooth=True)
+    expected = torch.tensor([[math.log(2.), math.log(3.), 1000.],
+                             [0., math.log(2.), 1000.]]) - math.log(2.5)
+    assert not a.requires_grad and torch.isfinite(a).all()
+    torch.testing.assert_close(a, expected)
+    fixed = pooled_advantage(raw[:, 1:2], rewards, rewards.float(), smooth=True)
+    torch.testing.assert_close(fixed, torch.zeros_like(fixed))
+
+
 def test_grouping_and_mask():
     raw = torch.tensor([[0., 1., -3.], [0., 1., -3.], [-1., 0., 2.], [0., -4., 1.]])
     mask = torch.tensor([[1, 1, 0], [1, 0, 0], [1, 1, 1], [1, 1, 0]])
@@ -63,3 +75,13 @@ def test_validate_twice_and_reject_mixed_methods():
     cfg['steering']['wrong_only_update'] = True
     with pytest.raises(ValueError):
         validate_config(cfg)
+
+
+def test_smoothing_recipe():
+    cfg = json.loads((ROOT / 'configs/opd/dapo_tpass_v71_step2.json').read_text())
+    assert cfg['training']['v7_pool'] == 'smooth'
+    validate_config(cfg)
+    for invalid in ('other', 1, None):
+        cfg['training']['v7_pool'] = invalid
+        with pytest.raises(ValueError):
+            validate_config(cfg)
