@@ -64,11 +64,11 @@ def method(rows, gold):
     return counts, examples, metrics
 
 
-def main(formal):
+def main(formal, step=None):
     activate_verl()
-    suffix = '24' if formal else ''
+    step = (step or 24) if formal else 2
+    suffix = str(step) if formal else ''
     data, methods, metrics = read(D / f'benchmarks{suffix}.json'), {}, defaultdict(dict)
-    step = 24 if formal else 2
     assert data['vs_vanilla']['step'] == step
     gold = gold_answers()
     for m in data['folders']:
@@ -91,4 +91,8 @@ def main(formal):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--formal', action='store_true')
-    main(parser.parse_args().formal)
+    parser.add_argument('--step', type=int, choices=range(3, 65))
+    args = parser.parse_args()
+    if args.step and not args.formal:
+        parser.error('--step requires --formal')
+    main(args.formal, args.step)

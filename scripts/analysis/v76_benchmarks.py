@@ -1,4 +1,4 @@
-"""Audit paired two-step pilots or matched 24-step benchmarks."""
+"""Audit paired two-step pilots or matched formal benchmarks."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -48,7 +48,7 @@ def details(left, right, b):
 
 
 def analyze(names, step=2):
-    assert step in (2, 24) and names[0] == "vanilla" and len(set(names)) == len(names)
+    assert 2 <= step <= 64 and names[0] == "vanilla" and len(set(names)) == len(names)
     stage = "quick" if step == 2 else "formal"
     folders = {}
     panels = {}
@@ -99,10 +99,14 @@ if __name__ == "__main__":
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--same", action="store_true")
     group.add_argument("--formal", nargs="+", choices=["v76g", "v76null"])
+    parser.add_argument("--step", type=int, choices=range(3, 65))
     args = parser.parse_args()
+    if args.step and not args.formal:
+        parser.error("--step requires --formal")
     if args.formal:
-        report = analyze(["vanilla", *args.formal], step=24)
-        atomic_json(D / "benchmarks24.json", report)
+        step = args.step or 24
+        report = analyze(["vanilla", *args.formal], step=step)
+        atomic_json(D / f"benchmarks{step}.json", report)
     else:
         report = analyze(["vanilla", "g2", "v76null"] + (["v76g"] if args.same else []))
         atomic_json(D / "benchmarks.json", report)
