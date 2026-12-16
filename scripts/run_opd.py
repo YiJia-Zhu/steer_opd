@@ -28,8 +28,8 @@ def validate_config(config):
     ):
         raise ValueError('filtered_training is a boolean option for dynamic and vanilla quick OPD')
     training, evaluation = config['training'], config['evaluation']
-    if 'v7_pool' in training and type(training['v7_pool']) is not bool and training['v7_pool'] != 'smooth':
-        raise ValueError('training.v7_pool must be a boolean or "smooth"')
+    if 'v7_pool' in training and type(training['v7_pool']) is not bool and training['v7_pool'] not in ('smooth', 'odds'):
+        raise ValueError('training.v7_pool must be a boolean, "smooth" or "odds"')
     if training.get('v7_pool'):
         if (method != 'dynamic' or training['loss'] != 'traditional_opd'
                 or not isinstance(config['steering'], dict)

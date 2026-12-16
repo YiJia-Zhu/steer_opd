@@ -85,3 +85,31 @@ def test_smoothing_recipe():
         cfg['training']['v7_pool'] = invalid
         with pytest.raises(ValueError):
             validate_config(cfg)
+
+
+def test_verified_residual_is_bce_gradient():
+    from v7 import verified_residual
+    raw = torch.tensor([[-20., 0., 7.]] * 4, dtype=torch.float64, requires_grad=True)
+    wins = torch.tensor([[0.], [1.], [3.], [4.]], dtype=raw.dtype)
+    rewards = torch.tensor([[False], [True], [False], [True]])
+    credit = verified_residual(raw, rewards, wins, 4)
+    assert not credit.requires_grad
+    assert (credit.abs() <= 1).all() and ((credit > 0) == rewards).all()
+    logits = torch.log((wins + 1) / (5 - wins)) - raw
+    loss = torch.nn.functional.binary_cross_entropy_with_logits(
+        logits, rewards.to(raw.dtype).expand_as(logits), reduction='sum')
+    torch.testing.assert_close(credit, torch.autograd.grad(loss, raw)[0])
+    torch.testing.assert_close(credit[:,1], (rewards.double()-(wins+1)/6).flatten())
+
+
+def test_verified_residual_disordered_groups_mask_and_nonfinite():
+    x = torch.tensor([[0., math.nan], [0., 0.], [0., 0.], [0., 0.]])
+    mask = torch.ones_like(x)
+    mask[0,1] = 0
+    batch = SimpleNamespace(batch={'advantages': x, 'response_mask': mask})
+    rows = [dict(question_id=q, sv_student_positive=y) for q,y in zip('abab',[True,False,False,False])]
+    apply_v7(batch, rows, group_size=2, rule='odds')
+    torch.testing.assert_close(batch.batch['advantages'],torch.tensor([[.5,0],[-.25,-.25],[-.5,-.5],[-.25,-.25]]))
+    batch.batch['advantages'][1,1] = -math.inf
+    with pytest.raises(ValueError):
+        apply_v7(batch,rows,group_size=2,rule='odds')

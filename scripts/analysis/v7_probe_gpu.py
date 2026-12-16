@@ -15,9 +15,10 @@ import run_on_idle_gpus as gpu
 
 def launch(name):
     probes = {'geometry': ('easysteer', ['--capture'], 0.60), 'teacher': ('easysteer', [], 0.60),
-              'update': ('opd', [], 0.55), 'update71': ('opd', ['--smooth'], 0.55)}
+              'update': ('opd', [], 0.55), 'update71': ('opd', ['--smooth'], 0.55),
+              'generate': ('opd', ['v71'], 0.55), 'generate72': ('opd', ['v72'], 0.55)}
     env_name, args, fraction = probes[name]
-    script = Path(__file__).with_name('v7_update.py' if name == 'update71' else f'v7_{name}.py')
+    script = Path(__file__).with_name(f'v7_{name.rstrip("0123456789")}.py')
     command = [str(ROOT / f'.venv-{env_name}/bin/python'), str(script), *args]
     folder = ROOT / 'outputs/step_6_summary/v7' / f'{name}_shared_{dt.datetime.now():%Y%m%d_%H%M%S}'
     folder.mkdir(parents=True)

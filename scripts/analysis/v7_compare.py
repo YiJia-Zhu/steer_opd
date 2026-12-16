@@ -61,8 +61,9 @@ def transition_counts(before, after):
     return result
 
 
-def training_receipts(run, step):
+def training_inputs(run, step):
     # Use actual inputs per step, since the older control had extra unused training data.
+    import pyarrow.parquet as pq
     root = Path(run) / 'metadata'
     plan = json.loads((root/'plan.json').read_text())
     config = json.loads((root/'verl_config.json').read_text())
@@ -74,14 +75,37 @@ def training_receipts(run, step):
     spec['scheduler'] = config['actor_rollout_ref']['actor']['optim']['lr_scheduler_type']
     if config['data']['shuffle'] or Path(plan['output']).resolve()!=Path(run).resolve():
         raise ValueError(f'Unexpected data order or run path: {run}')
+    if not 0 < step <= plan['settings']['total_steps']:
+        raise ValueError(f'Invalid comparison step {step}')
     records = []
-    for i in range(1,step+1):
+    start = 0
+    if plan.get('resume_source'):
+        src = plan['resume_source']
+        source_path = Path(src['source_plan'])
+        start = src['step']
+        if (not 0 < start < step or sha256(source_path.read_bytes()).hexdigest() != src['source_plan_sha256']
+                or json.loads(source_path.read_text())['binding'] != src['plan_binding']):
+            raise ValueError(f'Unverified training history at {run}')
+        prior_spec, records = training_inputs(source_path.parent.parent, start)
+        if prior_spec != spec:
+            raise ValueError(f'Changed training settings upon resuming at {run}')
+    train_path, = config['data']['train_files']
+    samples = pq.read_table(train_path, columns=['extra_info','prompt']).slice(0, step*32).to_pylist()
+    for i in range(start+1,step+1):
         r = json.loads((root/f'rollout_seeds/train_step_{i:06d}.json').read_text())
+        rows = samples[(i-1)*32:i*32]
         if (r['status']!='completed' or r['step']!=i or r['plan_binding']!=plan['binding']
+                or r['question_ids'] != [row['extra_info']['question_id'] for row in rows for _ in range(4)]
                 or r['seeds']!=[42,43,44,45]*32 or len(set(r['question_ids']))!=32):
             raise ValueError(f'Invalid rollout receipt at {run} step {i}')
         records.append({k:r[k] for k in ('question_ids','seeds','temperature','top_p','top_k',
                         'presence_penalty','repetition_detection','max_new_tokens')})
+        records[-1]['prompts'] = [row['prompt'] for row in rows]
+    return spec, records
+
+
+def training_receipts(run, step):
+    spec, records = training_inputs(run, step)
     spec['rollout_inputs_sha256'] = sha256(json.dumps(records,sort_keys=True).encode()).hexdigest()
     return spec
 

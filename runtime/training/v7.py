@@ -16,7 +16,17 @@ def pooled_advantage(raw, reward, success_rate, *, smooth=False):
     return torch.where(reward, torch.logaddexp(raw, torch.zeros_like(raw)), raw) - success_rate.log1p()
 
 
-def apply_v7(batch, rows, *, group_size, smooth=False):
+def verified_residual(raw, reward, wins, group_size):
+    """Logistic residual with one prior success and one prior failure per question.
+
+    The logit is log(smoothed win/loss odds) minus the sampled OPD advantage.
+    Evaluate both signs separately to avoid subtracting sigmoid(x) from 1.
+    """
+    z = wins.log1p() - (group_size - wins).log1p() - raw.detach()
+    return torch.where(reward, torch.sigmoid(-z), -torch.sigmoid(z))
+
+
+def apply_v7(batch, rows, *, group_size, rule=True):
     tensors = batch.batch
     raw = tensors['advantages']
     mask = tensors['response_mask'].bool()
@@ -29,9 +39,17 @@ def apply_v7(batch, rows, *, group_size, smooth=False):
     if any(type(y) is not bool for y in passed):
         raise ValueError('Expected binary outcomes from the training verifier')
     successes = Counter(q for q, y in zip(groups, passed, strict=True) if y)
-    rate = raw.new_tensor([successes[q] / group_size for q in groups])[:, None]
+    wins = raw.new_tensor([successes[q] for q in groups])[:, None]
     reward = torch.tensor(passed, dtype=torch.bool, device=raw.device)[:, None]
-    adv = pooled_advantage(raw, reward, rate, smooth=smooth).masked_fill(~mask, 0.)
+    if rule == 'odds':
+        if not torch.isfinite(raw[mask]).all():
+            raise ValueError('Non-finite OPD input')
+        adv = verified_residual(raw, reward, wins, group_size)
+    elif rule is True or rule == 'smooth':
+        adv = pooled_advantage(raw, reward, wins / group_size, smooth=rule == 'smooth')
+    else:
+        raise ValueError('Unknown V7 rule')
+    adv = adv.masked_fill(~mask, 0.)
     if not torch.isfinite(adv).all():
         raise ValueError('Non-finite pooled advantages')
     tensors['advantages'] = adv
@@ -40,7 +58,7 @@ def apply_v7(batch, rows, *, group_size, smooth=False):
     pos = mask & reward
     neg = mask & ~reward
     return dict(
-        smooth=smooth, questions=len(set(groups)), successful_rollouts=sum(passed),
+        rule=rule, questions=len(set(groups)), successful_rollouts=sum(passed),
         mixed_questions=sum(n < group_size for n in successes.values()),
         valid_tokens=int(mask.sum()), positive_tokens=int(pos.sum()),
         raw_positive_penalty=float(raw[pos].clamp_max(0).abs().sum()),

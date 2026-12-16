@@ -45,6 +45,7 @@ def test_config_roundtrip_on_real_configs():
         ROOT / "configs/opd/dapo_tpass_vanilla_step2.json",
         ROOT / "configs/opd/dapo_tpass_v7_step2.json",
         ROOT / "configs/opd/dapo_tpass_v71_step2.json",
+        ROOT / "configs/opd/dapo_tpass_v72_step2.json",
         ROOT / "configs/opd/dapo_tpass_v7_step24.json",
         ROOT / "configs/opd/dapo_tusteer_quick_step2_lr1e5_slerp008_ht05_maskrep.json",
         ROOT / "configs/opd/dapo_v4_1b_formal_step24_lr1e6_q80_slerp005_maskrep.json",
@@ -183,6 +184,7 @@ def test_export_runner_and_cpu_check(tmp_path: Path):
         ROOT / "configs/opd/dapo_tpass_vanilla_step2.json",
         ROOT / "configs/opd/dapo_tpass_v7_step2.json",
         ROOT / "configs/opd/dapo_tpass_v71_step2.json",
+        ROOT / "configs/opd/dapo_tpass_v72_step2.json",
         ROOT / "configs/opd/dapo_tpass_v7_step24.json",
     ):
         if not src_cfg_path.is_file():

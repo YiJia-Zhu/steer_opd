@@ -9,6 +9,7 @@ import torch
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'runtime/training'))
 from v7_update import inputs, OUT
+from v7 import verified_residual
 
 
 def fractions(value, flag):
@@ -29,6 +30,7 @@ def audit():
     variants['bounded_teacher'] = 2*torch.tanh(raw/2)
     variants['symmetric'] = 2*torch.tanh(variants['v7']/2)
     variants['anchored'] = torch.logaddexp(raw, reward.log1p()) - (2+rate).log()
+    variants['odds'] = verified_residual(raw, pos[:, None], group[:, None].float(), 4)
     pad = torch.nn.utils.rnn.pad_sequence
     ids = pad([torch.tensor(r['token_ids']) for r in rows], batch_first=True)
     raw_lp = pad([r['student_logps'].float() for r in rows], batch_first=True)
@@ -70,7 +72,8 @@ def audit():
         a=variants['vanilla'][i]
         j=int(a.masked_fill(~mask[i], 0).argmin())
         results['examples'].append(dict(id=r['id'], label=r['label'], n=int(mask[i].sum()), token=int(ids[i,j]),
-            min_pos=j, before=float(a[j]), after=float(variants['v7'][i,j]), student_p=float(raw_lp[i,j].exp()),
+            min_pos=j, before=float(a[j]), after=float(variants['v7'][i,j]), odds=float(variants['odds'][i,j]),
+            student_p=float(raw_lp[i,j].exp()),
             opening=r['text'][:95], tail=r['text'][-100:]))
     return results
 
@@ -79,7 +82,7 @@ if __name__ == '__main__':
     result=audit()
     (OUT/'mass32.json').write_text(json.dumps(result,ensure_ascii=False,indent=2)+'\n')
     print(result['successes_per_group'])
-    for key in ['vanilla','v7','additive','bounded_teacher','symmetric','anchored']:
+    for key in ['vanilla','v7','additive','bounded_teacher','symmetric','anchored','odds']:
         print(key)
         for label,report in result[key].items():
             print(label,report['n'],report['tokens'],round(report['mass']),round(report['share']['proxy'],3),

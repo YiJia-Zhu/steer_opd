@@ -3,7 +3,7 @@
 @@ -368,4 +368,8 @@
                for p in inputs}
      deployment = asdict(settings)
-+    if experiment['training'].get('v7_pool') not in (True, 'smooth') or settings.alpha != 0 or loss.loss_type != 'traditional_opd':
++    if experiment['training'].get('v7_pool') not in (True, 'smooth', 'odds') or settings.alpha != 0 or loss.loss_type != 'traditional_opd':
 +        raise ValueError('V7 requires an unsteered teacher and sampled OPD')
 +    if any(not str(q.get('answer', '')).strip() for q in original):
 +        raise ValueError('V7 requires a gold answer for every training question')
@@ -41,7 +41,7 @@
 +            if self.steer_plan['sv_protocol'] == 'v7_verified_likelihood_pool':
 +                from steer_opd.training.v7 import apply_v7
 +                stats = apply_v7(batch, rows, group_size=self.steer_plan['settings']['rollout_n'],
-+                                 smooth=self.steer_plan['v7_pool'] == 'smooth')
++                                 rule=self.steer_plan['v7_pool'])
 +                event(self.log_folder, 'v7_pool', step=self.global_steps, **stats)
              if v61_lambda is not None:
                  from steer_opd.training.dynamic_sv import apply_v61_srpo_routing
