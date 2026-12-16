@@ -74,6 +74,7 @@ def main():
         ('solution_discount', discount_batch()['inputs']['discount']),
         ('solution_sum', [2*v for v in data['half']]),
         ('solution_mean', data['average']),
+        ('solution_reverse', [2*(a-m) for a,m in zip(data['external'], data['average'], strict=True)]),
         ('solution_control', [2*(a-u) for a,u in zip(data['external'], data['average_shuffled'], strict=True)]),
         ('solution_median', old['projected']),
     ]:

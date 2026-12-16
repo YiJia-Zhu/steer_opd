@@ -403,6 +403,7 @@ python3 scripts/privacy/translate_runner.py lookup ev_cal_vec
 | `solution_sum` | `aux_e` |
 | `solution_discount` | `aux_f` |
 | `solution_control` | `aux_g` |
+| `solution_reverse` | `aux_h` |
 | `rotate_blocks` | `batch_permute` |
 | `solution_scoring` | `aux_phase` |
 | `solution_stats` | `aux_status` |

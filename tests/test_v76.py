@@ -97,6 +97,7 @@ def test_training_and_analysis_agree():
     d = rules(a.numpy(), b.numpy(), b.numpy())
     for rule, arm in [
         ('solution_mean', 'average'),
+        ('solution_reverse', 'reverse'),
         ('solution_discount', 'discount'),
         ('solution_median', 'projected'),
         ('solution_half', 'half'),
@@ -251,7 +252,7 @@ def test_control_permutation_is_explicit_and_stays_within_source():
     rows = [dict(question=q, question_id=q, token_ids=[i], sv_student_positive=pos,
                  sv_student_negative=not pos) for q, i in [('left', 1), ('right', 2)] for pos in (True, False)]
     gold = {'left': '1', 'right': '2'}
-    same, _ = build_solution_inputs(rows, tok, gold, {}, 2)
+    same, _ = build_solution_inputs(rows, tok, gold, {}, 2, rule='solution_reverse')
     other, details = build_solution_inputs(rows, tok, gold, {}, 2, rule='solution_control')
     assert not details['skipped']
     for j, (a, b) in enumerate(zip(same, other, strict=True)):
@@ -262,3 +263,21 @@ def test_control_permutation_is_explicit_and_stays_within_source():
     x = torch.tensor([3., -1., -2.])
     y = torch.tensor([1., -2., 3.])
     torch.testing.assert_close(solution_advantage(x, y, 'solution_control'), x-y)
+
+
+def test_high_confidence_response_can_hide_a_large_change_in_preference():
+    from v76_source_pairs import delta
+
+    orig = np.log([1e-6, 1 - 1e-6])
+    switched = delta(*orig[::-1], orig)
+    assert switched['gap'] > 25
+    assert 0 < switched['correction'] < 0.0001
+
+
+def test_paired_repeats_keep_the_question_as_the_unit():
+    from v76_replication import estimate
+
+    differences = np.array([[1, 1, 1, 1], [-1, -1, -1, -1]])
+    result = estimate(differences)
+    assert result['delta_pp'] == 0.0 and result['mean_var_pp2'] == 10000.0
+    assert result['slot_delta_var_pp2'] == 0 and result['better'] == result['worse'] == 1
