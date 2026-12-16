@@ -12,7 +12,8 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 from dapo_compare import paired
 
 OUT = ROOT / 'outputs/step_6_summary/v7'
-PANELS = {'replication': ('v72', 160, 96), 'trial73': ('v73', 256, 32), 'trial74': ('v74', 288, 32)}
+PANELS = {'replication': ('v72', 160, 96), 'trial73': ('v73', 256, 32), 'trial74': ('v74', 288, 32),
+          'trial75': ('v75', 320, 32)}
 
 
 def read(path):
@@ -43,12 +44,22 @@ def verify(name_of_panel='replication'):
     for i,(q,desc) in enumerate(zip(qids,items['qset'],strict=True)):
         assert desc==dict(id=f'q{i:03d}',question=qs[q]['question'],answer=qs[q]['answer'])
         assert qs[q]['question'] not in excluded
+    if 'shared' in items:
+        shared=OUT/'pairs32'
+        assert set(items['shared'])=={'prefixes.pt','student.pt.gz','teacher.pt.gz'}
+        assert all(sha(shared/k)==v for k,v in items['shared'].items())
+        assert items['control']==read(OUT/'trial74/task_a/updated.json')
+        assert items['control']==read(panel/'task_a/updated.json')
     report = {'questions':size,'input_sha':sha(panel/'items.json'),'methods':{}}
     outcomes = {}
     scores = {}
     for arm, name in [('a','vanilla'),('b',candidate)]:
         result = read(panel/f'task_{arm}/results.json')
         update = result['update']
+        assert update==read(panel/f'task_{arm}/updated.json')
+        if 'shared' in items:
+            assert (panel/f"{int(result['job'])}.out").is_file()
+            if arm=='b':assert result['job']==update['job']
         assert update['arm']==arm and update['sha']==items['sha'] and update['original']==items['model']
         assert result['items']==report['input_sha'] and result['repetition']==REPETITION_DETECTION
         assert result['sampling']==dict(**student_sampling(), max_tokens=16384, repetition_penalty=1.,ignore_eos=False)
