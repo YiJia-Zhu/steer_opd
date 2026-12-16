@@ -106,7 +106,10 @@ def translate_config_dict_from_runner(cfg: dict, *, registry: dict[str, dict] | 
             if "mask_tail_rep" in tr:
                 tr["mask_repetitive_suffix"] = tr.pop("mask_tail_rep")
             if SYMBOL_MAP["v7_pool"] in tr:
-                tr["v7_pool"] = tr.pop(SYMBOL_MAP["v7_pool"])
+                rule = tr.pop(SYMBOL_MAP["v7_pool"])
+                tr["v7_pool"] = REV_SYMBOL_MAP.get(rule, rule)
+            if SYMBOL_MAP["solution_manifest"] in tr:
+                tr["solution_manifest"] = tr.pop(SYMBOL_MAP["solution_manifest"])
             out[mk] = tr
         elif k == "cal" and isinstance(v, dict):
             st: dict = {}

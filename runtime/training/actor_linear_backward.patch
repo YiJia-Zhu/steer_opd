@@ -1,6 +1,6 @@
 --- a/src/steer_opd/training/verl_trainer.py
 +++ b/src/steer_opd/training/verl_trainer.py
-@@ -23,8 +23,23 @@
+@@ -23,8 +23,28 @@
  def task_runner_class():
      import ray
 +    from verl.single_controller.base.decorator import Dispatch, register
@@ -14,6 +14,11 @@
 +
 +    class SteerActorRolloutWorker(ActorRolloutRefWorker):
 +        @register(dispatch_mode=Dispatch.ONE_TO_ALL)
++        def score_solution_suffixes(self, tasks):
++            from steer_opd.training.v7 import score_solution_suffixes
++            return score_solution_suffixes(self.actor.engine, tasks)
++
++        @register(dispatch_mode=Dispatch.ONE_TO_ALL)
 +        def init_model(self):
 +            super().init_model()
 +            if self.actor_rope_fp32:
@@ -25,7 +30,7 @@
 +                print('Registered dense CUDA linear backward for the actor', flush=True)
  
      class SteerTrainer(EvaluationTextMixin, RayPPOTrainer):
-@@ -156,6 +171,8 @@
+@@ -156,6 +176,8 @@
                  # initialization. All processes use the same whole-job lease.
                  scorer.start()
                  _,worker_group=self.add_actor_rollout_worker(config)

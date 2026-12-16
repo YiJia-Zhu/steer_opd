@@ -752,7 +752,10 @@ def translate_config_dict_to_runner(cfg: dict, *, job_id: str | None = None) -> 
             if "mask_repetitive_suffix" in tr:
                 tr["mask_tail_rep"] = tr.pop("mask_repetitive_suffix")
             if "v7_pool" in tr:
-                tr[SYMBOL_MAP["v7_pool"]] = tr.pop("v7_pool")
+                rule = tr.pop("v7_pool")
+                tr[SYMBOL_MAP["v7_pool"]] = SYMBOL_MAP.get(rule, rule)
+            if "solution_manifest" in tr:
+                tr[SYMBOL_MAP["solution_manifest"]] = tr.pop("solution_manifest")
             out[nk] = tr
         elif k == "steering" and isinstance(v, dict):
             cal: dict = {}

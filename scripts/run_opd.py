@@ -30,8 +30,15 @@ def validate_config(config):
     training, evaluation = config['training'], config['evaluation']
     if 'actor_rope_fp32' in training and (type(training['actor_rope_fp32']) is not bool or method == 'static'):
         raise ValueError('actor_rope_fp32 requires a boolean and a vanilla or dynamic run')
-    if 'v7_pool' in training and type(training['v7_pool']) is not bool and training['v7_pool'] not in ('smooth', 'odds', 'ties'):
-        raise ValueError('training.v7_pool must be a boolean, "smooth", "odds" or "ties"')
+    if 'v7_pool' in training and type(training['v7_pool']) is not bool and training['v7_pool'] not in (
+            'smooth', 'odds', 'ties', 'solution_median', 'solution_half', 'solution_mean', 'solution_residual', 'solution_sum'):
+        raise ValueError('Unsupported training.v7_pool')
+    solution = training.get('v7_pool') in ('solution_median', 'solution_half', 'solution_mean', 'solution_residual', 'solution_sum')
+    if solution and (not training.get('actor_rope_fp32') or training['rollouts_per_question'] != 4
+                     or config['gpu'].get('profile') != SINGLE_GPU_PROFILE or not training.get('solution_manifest')):
+        raise ValueError('Solution scoring requires a pinned cache, one GPU, four rollouts and FP32 RoPE')
+    if not solution and 'solution_manifest' in training:
+        raise ValueError('Unexpected solution cache')
     if training.get('v7_pool'):
         if (method != 'dynamic' or training['loss'] != 'traditional_opd'
                 or not isinstance(config['steering'], dict)

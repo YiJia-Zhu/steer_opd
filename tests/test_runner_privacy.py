@@ -46,6 +46,9 @@ def test_config_roundtrip_on_real_configs():
         ROOT / "configs/opd/dapo_tpass_v7_step2.json",
         ROOT / "configs/opd/dapo_tpass_v71_step2.json",
         ROOT / "configs/opd/dapo_tpass_v72_step2.json",
+        ROOT / "configs/opd/dapo_tpass_v76b_step2.json",
+        ROOT / "configs/opd/dapo_tpass_v76c_step2.json",
+        ROOT / "configs/opd/dapo_tpass_v76d_step2.json",
         ROOT / "configs/opd/dapo_tpass_v7_step24.json",
         ROOT / "configs/opd/dapo_tusteer_quick_step2_lr1e5_slerp008_ht05_maskrep.json",
         ROOT / "configs/opd/dapo_v4_1b_formal_step24_lr1e6_q80_slerp005_maskrep.json",
@@ -185,6 +188,9 @@ def test_export_runner_and_cpu_check(tmp_path: Path):
         ROOT / "configs/opd/dapo_tpass_v7_step2.json",
         ROOT / "configs/opd/dapo_tpass_v71_step2.json",
         ROOT / "configs/opd/dapo_tpass_v72_step2.json",
+        ROOT / "configs/opd/dapo_tpass_v76b_step2.json",
+        ROOT / "configs/opd/dapo_tpass_v76c_step2.json",
+        ROOT / "configs/opd/dapo_tpass_v76d_step2.json",
         ROOT / "configs/opd/dapo_tpass_v7_step24.json",
     ):
         if not src_cfg_path.is_file():
@@ -192,6 +198,14 @@ def test_export_runner_and_cpu_check(tmp_path: Path):
         raw_cfg = json.loads(src_cfg_path.read_text())
         runner_cfg = translate_config_dict_to_runner(raw_cfg)
         runner_cfg["data_dir"] = "local/train"
+        if "aux_index" in runner_cfg["training"]:
+            import hashlib
+            runner_cfg["training"]["aux_index"] = "local/index.json"
+            (exported / "local/index.json").write_text(json.dumps({
+                "ref_records": "local/gen_records.json",
+                "teacher_reference_sha256": hashlib.sha256(ref_path.read_bytes()).hexdigest(),
+                "teacher_model_content_id": "m_ref_01", "output_dir": "local/train",
+            }))
         if "ref_records" in runner_cfg:
             runner_cfg["ref_records"] = "local/gen_records.json"
         cfg_file = exported / f"local/{runner_cfg['run_name']}.json"
