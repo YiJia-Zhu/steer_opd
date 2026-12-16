@@ -391,6 +391,7 @@ python3 scripts/privacy/translate_runner.py lookup ev_cal_vec
 | `v7_pool` | `batch_rule` |
 | `apply_v7` | `adjust_batch` |
 | `pooled_advantage` | `adjust_value` |
+| `verified_residual` | `adjust_value_b` |
 | `v7_verified_likelihood_pool` | `proto_batch_4` |
 | `raw_positive_penalty` | `metric_b1` |
 | `pooled_positive_penalty` | `metric_b2` |
