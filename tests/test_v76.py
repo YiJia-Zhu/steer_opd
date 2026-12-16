@@ -134,9 +134,44 @@ def test_additive_correction_preserves_vanilla_mask_and_correct_actions():
 
 
 def test_sum_keeps_positive_credit_constant():
-    data = dict(rows=[dict(token_ids=[1, 2, 3])], inputs=dict(
-                half=[torch.tensor([0., -1.5, 0.])], positive=[torch.tensor([1.5, 0., 0.])]),
-                denominators=dict(positive=40000, half=40000))
+    data = dict(
+        rows=[dict(token_ids=[1, 2, 3])],
+        inputs=dict(half=[torch.tensor([0.0, -1.5, 0.0])], positive=[torch.tensor([1.5, 0.0, 0.0])]),
+        denominators=dict(positive=40000, half=40000),
+    )
     weights, count = advantages(data, 'double')
-    assert count==40000
-    torch.testing.assert_close(weights[0], torch.tensor([1.5, -3., 0.]))
+    assert count == 40000
+    torch.testing.assert_close(weights[0], torch.tensor([1.5, -3.0, 0.0]))
+
+
+def test_null_reference_and_differenced_scores():
+    a = torch.tensor([0.0, 2.0, -3.0])
+    b = torch.tensor([0.0, 1.0, 0.5])
+    u = torch.tensor([0.0, 1.0, -0.2])
+    positive = torch.tensor([0.5, 0.0, 0.0])
+    data = dict(
+        rows=[dict(token_ids=[1, 2, 3])],
+        inputs=dict(
+            average=[0.5 * (a + b)], average_shuffled=[0.5 * (a + u)], external=[a], positive=[positive]
+        ),
+        denominators=dict(positive=40000, external=40000),
+    )
+    for arm, expected in [('placebo', a - u), ('centered', a + b - u)]:
+        weights, count = advantages(data, arm)
+        assert count == 40000
+        torch.testing.assert_close(weights[0], expected + positive)
+
+
+def test_shuffled_reference_retains_same_group_rule():
+    data = dict(
+        rows=[dict(token_ids=[1, 2, 3])],
+        inputs=dict(
+            half=[torch.tensor([0., 0., -0.4])],
+            half_shuffled=[torch.tensor([0., 1.25, -0.7])],
+            positive=[torch.tensor([1.5, 0., 0.])],
+        ),
+        denominators=dict(positive=40100, half=40100, half_shuffled=40100),
+    )
+    weights, count = advantages(data, 'double_shuffled')
+    assert count == 40100
+    torch.testing.assert_close(weights[0], torch.tensor([1.5, 2.5, -1.4]))

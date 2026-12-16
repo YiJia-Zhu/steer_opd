@@ -29,10 +29,25 @@ def advantages(data, arm):
         weights = [v - a + factor * h for v, a, h in zip(other, wrong, data['inputs'][source], strict=True)]
         count = data['denominators']['vanilla']
     else:
-        source = 'half' if arm=='double' else arm
+        source = {
+            'double': 'half',
+            'double_shuffled': 'half_shuffled',
+            'centered': 'external',
+            'placebo': 'external',
+        }.get(arm, arm)
         weights = data['inputs'][source]
-        if arm=='double':
-            weights = [2*v for v in weights]
+        if arm == 'centered':
+            # 2 * (mean - null_mean) cancels both the external and shared baseline terms.
+            weights = [
+                a + 2 * (m - u)
+                for a, m, u in zip(
+                    weights, data['inputs']['average'], data['inputs']['average_shuffled'], strict=True
+                )
+            ]
+        if arm == 'placebo':
+            weights = [2 * (a - u) for a, u in zip(weights, data['inputs']['average_shuffled'], strict=True)]
+        if arm in ('double', 'double_shuffled'):
+            weights = [2 * v for v in weights]
         count = data['denominators'][source]
         if arm != 'vanilla':
             assert arm != 'positive' and count == data['denominators']['positive']
@@ -161,6 +176,9 @@ def main():
                 'half_shuffled',
                 'average_shuffled',
                 'double',
+                'double_shuffled',
+                'centered',
+                'placebo',
                 'restore',
                 'residual',
                 'residual_shuffled',
