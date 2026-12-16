@@ -113,3 +113,23 @@ def test_verified_residual_disordered_groups_mask_and_nonfinite():
     batch.batch['advantages'][1,1] = -math.inf
     with pytest.raises(ValueError):
         apply_v7(batch,rows,group_size=2,rule='odds')
+
+
+@pytest.mark.parametrize('wins', range(5))
+def test_tie_credit_is_the_mean_of_three_comparisons(wins):
+    cfg = json.loads((ROOT / 'configs/opd/dapo_tpass_v73_step2.json').read_text())
+    assert cfg['training']['v7_pool'] == 'ties'
+    validate_config(cfg)
+    raw = torch.tensor([[-1000., -2., 0., .7, 1000.]] * 4, requires_grad=True)
+    mask = torch.ones_like(raw, dtype=torch.bool)
+    mask[2, -1] = False
+    batch = SimpleNamespace(batch={'advantages':raw, 'response_mask':mask})
+    y = [int(i<wins) for i in range(4)]
+    rows = [dict(question_id='q', sv_student_positive=bool(r)) for r in y]
+    apply_v7(batch, rows, group_size=4, rule='ties')
+    credit = batch.batch['advantages']
+    assert not credit.requires_grad and credit.abs().max() <= 1
+    for i in range(4):
+        local = torch.tanh(raw[i].detach()/2)
+        expected = sum((y[i]-y[j]) if y[i]!=y[j] else local for j in range(4) if j!=i)/3
+        torch.testing.assert_close(credit[i],expected*mask[i])

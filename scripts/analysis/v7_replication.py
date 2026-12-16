@@ -12,7 +12,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 from dapo_compare import paired
 
 OUT = ROOT / 'outputs/step_6_summary/v7'
-PANEL = OUT / 'replication'
+PANELS = {'replication': ('v72', 160, 96), 'trial73': ('v73', 256, 32)}
 
 
 def read(path):
@@ -23,29 +23,31 @@ def sha(path):
     return sha256(path.read_bytes()).hexdigest()
 
 
-def verify():
+def verify(name_of_panel='replication'):
+    candidate, start, size = PANELS[name_of_panel]
+    panel = OUT / name_of_panel
     from steer_opd.sft_baseline import final_boxed_answer
     from steer_opd.training.verl_entry import activate_verl
     from steer_opd.training.p0_protocol import graded_correct
     from steer_opd.generation_policy import student_sampling, REPETITION_DETECTION
     activate_verl()
-    items = read(PANEL/'items.json')
+    items = read(panel/'items.json')
     ctrl = read(OUT/'quick_pair.json')['training_conditions']
-    qids = read(OUT/'replication_ids.json')
-    assert len(qids) == len(set(qids)) == len(items['qset']) == 96
-    assert items['sha'] == sha(PANEL/'weights.pt') and items['model'] == ctrl['models']['student']
+    qids = read(OUT/f'{name_of_panel}_ids.json')
+    assert len(qids) == len(set(qids)) == len(items['qset']) == size
+    assert items['sha'] == sha(panel/'weights.pt') and items['model'] == ctrl['models']['student']
     diag = read(ROOT/'data/opd/dapo_diag_n1024_v1/questions_source.json')
-    qs = {q['id']:q for q in diag[160:]}
+    qs = {q['id']:q for q in diag[start:]}
     train = read(ROOT/'data/opd/dapo_tpass_n10336_opd_train_v1/questions_source.json')
-    excluded = {q['question'] for q in train+diag[:160]}
+    excluded = {q['question'] for q in train+diag[:start]}
     for i,(q,desc) in enumerate(zip(qids,items['qset'],strict=True)):
         assert desc==dict(id=f'q{i:03d}',question=qs[q]['question'],answer=qs[q]['answer'])
         assert qs[q]['question'] not in excluded
-    report = {'questions':96,'input_sha':sha(PANEL/'items.json'),'methods':{}}
+    report = {'questions':size,'input_sha':sha(panel/'items.json'),'methods':{}}
     outcomes = {}
     scores = {}
-    for arm, name in [('a','vanilla'),('b','v72')]:
-        result = read(PANEL/f'task_{arm}/results.json')
+    for arm, name in [('a','vanilla'),('b',candidate)]:
+        result = read(panel/f'task_{arm}/results.json')
         update = result['update']
         assert update['arm']==arm and update['sha']==items['sha'] and update['original']==items['model']
         assert result['items']==report['input_sha'] and result['repetition']==REPETITION_DETECTION
@@ -66,14 +68,14 @@ def verify():
             slot_pct=(a.mean(0)*100).tolist(), slot_var_pp2=float((a.mean(0)*100).var(ddof=1)),
             mean_var_pp2=float((a.mean(1)*100).var(ddof=1)/len(qids)),
             mean_tokens=float(np.mean([r['length'] for r in rows])))
-    d=scores['v72']-scores['vanilla']
+    d=scores[candidate]-scores['vanilla']
     delta=d.mean(1)
     comp=paired([delta],np.random.default_rng(42))
     comp.update(mean_var_pp2=float((delta*100).var(ddof=1)/len(delta)), better=int((delta>0).sum()),
                 worse=int((delta<0).sum()), slot_delta_pp=(d.mean(0)*100).tolist(),
                 slot_delta_var_pp2=float((d.mean(0)*100).var(ddof=1)))
     flips=[]
-    for i,(x,y) in enumerate(zip(outcomes['vanilla'],outcomes['v72'],strict=True)):
+    for i,(x,y) in enumerate(zip(outcomes['vanilla'],outcomes[candidate],strict=True)):
         if x['correct']!=y['correct']:
             flips.append(dict(q=qids[i//4],seed=x['seed'],gold=x['gold'],win=y['correct'],
                         before=[x['stop'],x['answer'],x['length']],after=[y['stop'],y['answer'],y['length']]))
@@ -83,6 +85,10 @@ def verify():
 
 
 if __name__=='__main__':
-    summary=verify()
-    (PANEL/'comparison.json').write_text(json.dumps(summary,indent=2,ensure_ascii=False)+'\n')
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--panel',choices=tuple(PANELS),default='replication')
+    selection = parser.parse_args().panel
+    summary=verify(selection)
+    (OUT/selection/'comparison.json').write_text(json.dumps(summary,indent=2,ensure_ascii=False)+'\n')
     print(summary['methods'],summary['comparison'])

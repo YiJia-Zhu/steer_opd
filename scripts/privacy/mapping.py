@@ -277,6 +277,7 @@ SYMBOL_MAP: dict[str, str] = {
     "apply_v7": "adjust_batch",
     "pooled_advantage": "adjust_value",
     "verified_residual": "adjust_value_b",
+    "sibling_credit": "adjust_value_c",
     "v7_verified_likelihood_pool": "proto_batch_4",
     "raw_positive_penalty": "metric_b1",
     "pooled_positive_penalty": "metric_b2",
@@ -694,7 +695,7 @@ CREDENTIAL_RE = re.compile(
 # are imported from the installed wheel).
 FORBIDDEN_RESEARCH_TERMS: tuple[str, ...] = (
     "v7_pool", "apply_v7", "V7", "v61_", "v51_", "V6.1", "V5.1", "cs_opd", "srpo", "lambda_grpo",
-    "spherical_proto_neg", "wrong_minus_right", "right_minus_wrong", "pooled_advantage", "verified_residual",
+    "spherical_proto_neg", "wrong_minus_right", "right_minus_wrong", "pooled_advantage", "verified_residual", "sibling_credit",
     "steer_opd",
     "steer-opd",
     "STEER_OPD",

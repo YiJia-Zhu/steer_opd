@@ -31,7 +31,7 @@ def inputs(*, rule=True):
     batch = SimpleNamespace(batch={'advantages': raw, 'response_mask': mask})
     labels = [dict(question_id=r['question_id'], sv_student_positive=r['label']=='positive') for r in rows]
     metrics = apply_v7(batch, labels, group_size=4, rule=rule)
-    method = {True: 'v7', 'smooth': 'v71', 'odds': 'v72'}[rule]
+    method = {True: 'v7', 'smooth': 'v71', 'odds': 'v72', 'ties': 'v73'}[rule]
     return rows, mask, {'vanilla': raw, method: batch.batch['advantages']}, metrics
 
 
