@@ -8,7 +8,7 @@ import sys
 
 import numpy as np
 
-from v76_items import PANEL, BASE, questions, read
+from v76_items import PANEL, BASE, questions, reserve_questions, read
 from v7_pilot import sha
 from steer_opd.resumable_core import atomic_json
 from steer_opd.sft_baseline import final_boxed_answer
@@ -52,18 +52,18 @@ def compare(a, b, ids):
     return result
 
 
-def verify(panel, start=0):
+def verify(panel, start=0, *, reserve=False):
     activate_verl()
     ids = read(panel / 'ids.json')
     items = read(panel / 'items.json')
-    qs = questions()[start : start + len(ids)]
+    qs = (reserve_questions() if reserve else questions())[start : start + len(ids)]
     assert ids == [q['id'] for q in qs]
     assert items['qset'] == [
         dict(id=f'q{i:03d}', question=q['question'], answer=q['answer']) for i, q in enumerate(qs)
     ]
     assert items['sha'] == sha(BASE / 'v76_checks/controls/inputs.pt')
     assert items['model'] == read(BASE / 'v7/quick_pair.json')['training_conditions']['models']['student']
-    out = dict(n=len(ids), methods={}, contrasts={})
+    out = dict(n=len(ids), reserve=reserve, start=start, methods={}, contrasts={})
     records = {}
     for path in sorted(panel.glob('*/results.json')):
         result = read(path)
@@ -112,6 +112,8 @@ def verify(panel, start=0):
         'double_shuffled',
         'placebo',
         'centered',
+        'discount',
+        'discount_shuffled',
         'restore',
         'residual_shuffled',
         'residual',
@@ -130,8 +132,9 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser()
     ap.add_argument('--panel', type=Path, default=PANEL)
     ap.add_argument('--start', type=int, default=0)
+    ap.add_argument('--reserve', action='store_true')
     args = ap.parse_args()
-    result = verify(args.panel, args.start)
+    result = verify(args.panel, args.start, reserve=args.reserve)
     atomic_json(args.panel / 'comparison.json', result)
     for k, r in result['methods'].items():
         print(k, r['correct'], r['any_correct'], r['stops'], round(r['mean_tokens']), r['slot_pct'])

@@ -97,6 +97,7 @@ def test_training_and_analysis_agree():
     d = rules(a.numpy(), b.numpy(), b.numpy())
     for rule, arm in [
         ('solution_mean', 'average'),
+        ('solution_discount', 'discount'),
         ('solution_median', 'projected'),
         ('solution_half', 'half'),
     ]:
@@ -175,3 +176,41 @@ def test_shuffled_reference_retains_same_group_rule():
     weights, count = advantages(data, 'double_shuffled')
     assert count == 40100
     torch.testing.assert_close(weights[0], torch.tensor([1.5, 2.5, -1.4]))
+
+
+def test_negative_hint_is_bounded_and_keeps_positive_group_unchanged():
+    from v7 import solution_advantage
+
+    a = torch.tensor([0., -3., -0.2, 4., 3., 0., -0.3])
+    b = torch.tensor([0., 8., -9., -1., -4., -11., -0.2])
+    expected = torch.tensor([0., -3., -0.4, 3., 0., 0., -0.5])
+    assert torch.allclose(solution_advantage(a, b, 'solution_discount'), expected)
+    pos = torch.tensor([1.5, 0., 0., 0., 0., 0., 0.])
+    data = dict(
+        rows=[dict(token_ids=list(range(len(a))))],
+        inputs=dict(external=[a], average=[(a+b)/2], average_shuffled=[a/2], positive=[pos]),
+        denominators=dict(positive=40001, external=40001),
+    )
+    for arm, target in [('discount', expected), ('discount_shuffled', a)]:
+        weights, count = advantages(data, arm)
+        assert count == 40001
+        torch.testing.assert_close(weights[0], target+pos)
+
+
+def test_panels_are_disjoint_and_stratified():
+    from v76_reserve import combine
+
+    def panel(prefix, ids, d):
+        key = prefix + 'discount_minus_' + prefix + 'vanilla'
+        values = dict(by_question=dict(zip(ids, d, strict=True)), mean_var_pp2=4.,
+                      delta_pp=100*np.mean(d), better=1, worse=1, net_both_stopped=0,
+                      net_other=0, both_stopped=8, slot_delta_pp=[0., 0., 0., 0.])
+        methods = {'one': dict(update=dict(gpu='example'))}
+        return dict(reserve=True, methods=methods, contrasts={key: values}), prefix
+
+    local = panel('', ['a', 'b'], [.5, -.25])
+    remote = panel('remote_', ['c', 'd'], [.25, -.25])
+    result = combine([local, remote])['discount_minus_vanilla']
+    assert result['delta_pp'] == 6.25 and result['paired_var_pp2'] == 2.
+    with pytest.raises(AssertionError):
+        combine([local, local])

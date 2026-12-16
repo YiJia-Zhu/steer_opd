@@ -61,9 +61,11 @@ def main():
                 )
             )
         )
+    from v7_gradient import discount_batch
     out = {'inputs': stats}
     for rule, target in [
         ('solution_half', data['half']),
+        ('solution_discount', discount_batch()['inputs']['discount']),
         ('solution_sum', [2*v for v in data['half']]),
         ('solution_mean', data['average']),
         ('solution_median', old['projected']),

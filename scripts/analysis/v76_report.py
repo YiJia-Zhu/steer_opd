@@ -19,6 +19,11 @@ def rules(a,b,u):
     return dict(external=a,self=b,average=.5*(a+b),projected=clip(a,b),shuffled=clip(a,u),
                 agreement=a*(a*b>0),average_shuffled=.5*(a+u),
                 half=.5*(a+b)*((a+b)*a>0),half_shuffled=.5*(a+u)*((a+u)*a>0),
+                discount=a-np.minimum(np.abs(a),np.maximum(0,-b)),
+                discount_shuffled=a-np.minimum(np.abs(a),np.maximum(0,-u)),
+                cancel=clip(a+b,a),cancel_shuffled=clip(a+u,a),
+                bonus=a+clip(b,a),bonus_shuffled=a+clip(u,a),
+                penalty=a+np.minimum(0,clip(b,a)),penalty_shuffled=a+np.minimum(0,clip(u,a)),
                 anchored=a+np.clip(b,-abs(a),abs(a)),anchored_shuffled=a+np.clip(u,-abs(a),abs(a)))
 
 
@@ -117,6 +122,10 @@ def compare():
             assert abs(grads['gradients'][key]['negative']-more['gradients'][key]['negative'])<.002
         grads['gradients'].update(more['gradients'])
         grads.update({k:v for k,v in more.items() if k.startswith('half_')})
+    if (D/'discount/gradients.json').exists():
+        extra=gradients(D/'discount')
+        assert abs(grads['gradients']['external']['negative']-extra['gradients']['external']['negative'])<.002
+        grads['gradients'].update({k:v for k,v in extra['gradients'].items() if k.startswith('discount')})
     report=dict(params=grads,arms={},details=detail,style_values=cx,
                 repeat_error=dict(n=len(faithful),mae=float(np.mean(faithful)),max=float(np.max(faithful))))
     ext=np.array([x['external']['C'] for x in detail])
@@ -141,6 +150,8 @@ def compare():
     comparisons={}
     for x,y in [('projected','shuffled'),('projected','external'),('projected','average'),
                 ('half','half_shuffled'),('half','average'),('half','external'),
+                ('discount','discount_shuffled'),('discount','external'),
+                ('cancel','cancel_shuffled'),('bonus','bonus_shuffled'),('penalty','penalty_shuffled'),
                 ('average','average_shuffled'),('anchored','anchored_shuffled'),('anchored','external')]:
         def norm(k):return grads['gradients'].get(k,{}).get('equalization',1.)
         pair={}

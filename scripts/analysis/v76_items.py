@@ -24,9 +24,31 @@ def questions():
     return qs
 
 
-def prepare(panel=PANEL, start=0, size=32):
+def reserve_questions():
+    """Use only the unassigned end of the original DAPO split, without teacher outcome filtering."""
+    meta = read(ROOT / 'data/opd/dapo_splits_manifest_v1.json')
+    source = ROOT / meta['source_campaign'] / 'data/questions_source.json'
+    assert sha256(source.read_bytes()).hexdigest() == meta['source_questions_sha256']
+    excluded = {row['id'] for row in meta['excluded_long_prompts']}
+    rows = sorted((q for q in read(source) if q['id'] not in excluded), key=lambda q: q['id'])
+    over = meta['overflow_unassigned_16384_end']
+    selected = rows[slice(*over['range'])]
+    ids = [q['id'] for q in selected]
+    assert sha256(json.dumps(ids).encode()).hexdigest() == over['ids_sha256']
+    assert len(set(ids)) == len({q['question'] for q in selected}) == over['count'] == 115
+    for split in ('probe_1024', 'diag_1024', 'train_14336'):
+        info = meta['splits'][split]
+        file = ROOT / info['path'] / 'questions_source.json'
+        assert sha256(file.read_bytes()).hexdigest() == info['questions_sha256']
+        other = read(file)
+        for attr in ('id', 'question'):
+            assert {q[attr] for q in selected}.isdisjoint(q[attr] for q in other)
+    return selected
+
+
+def prepare(panel=PANEL, start=0, size=32, *, reserve=False):
     panel.mkdir(exist_ok=True)
-    qs = questions()[start:start+size]
+    qs = (reserve_questions() if reserve else questions())[start:start+size]
     assert len(qs)==size
     weights = BASE/'v76_checks/controls/inputs.pt'
     model = checkpoint_content_id(ROOT/'assets/models/Qwen3-4B')

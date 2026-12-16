@@ -34,8 +34,16 @@ def advantages(data, arm):
             'double_shuffled': 'half_shuffled',
             'centered': 'external',
             'placebo': 'external',
+            'discount': 'external',
+            'discount_shuffled': 'external',
         }.get(arm, arm)
         weights = data['inputs'][source]
+        if arm in ('discount', 'discount_shuffled'):
+            means = data['inputs']['average' if arm == 'discount' else 'average_shuffled']
+            weights = [
+                a - torch.minimum(a.abs(), (a - 2 * m).clamp_min(0))
+                for a, m in zip(weights, means, strict=True)
+            ]
         if arm == 'centered':
             # 2 * (mean - null_mean) cancels both the external and shared baseline terms.
             weights = [
@@ -179,6 +187,8 @@ def main():
                 'double_shuffled',
                 'centered',
                 'placebo',
+                'discount',
+                'discount_shuffled',
                 'restore',
                 'residual',
                 'residual_shuffled',

@@ -91,18 +91,34 @@ def measure(model,rows,advantages,denominator):
     return grad
 
 
+def discount_batch():
+    from v7_pilot import advantages
+    data = torch.load(DEST/'controls/inputs.pt', map_location='cpu', weights_only=True)
+    assert data['binding'] == sha256((SIDE/'binding.json').read_bytes()).hexdigest()
+    inputs = {k: data['inputs'][k] for k in ('positive', 'external', 'vanilla')}
+    for arm in ('discount', 'discount_shuffled'):
+        weights, count = advantages(data, arm)
+        assert count == 191811
+        inputs[arm] = [w-p for w,p in zip(weights, inputs['positive'], strict=True)]
+    return dict(rows=data['rows'], inputs=inputs, binding=data['binding'],
+                denominators={k:293881 if k=='vanilla' else 191811 for k in inputs})
+
+
 def main():
     from steer_opd.resumable_core import require_gpu,atomic_json
     from transformers import AutoModelForCausalLM
     require_gpu()
     folder=DEST/'controls' if os.getenv('V76_SECOND')=='1' else DEST
+    discount = os.getenv('V76_DISCOUNT') == '1'
+    if discount:
+        folder = DEST/'discount'
     folder.mkdir(exist_ok=True)
     target=folder/'gradients.json'
     assert not target.exists()
     torch.manual_seed(42)
     torch.backends.cuda.matmul.allow_tf32=False
     torch.cuda.set_per_process_memory_fraction(float(os.environ['V7_MEMORY_FRACTION']))
-    data=batch()
+    data=discount_batch() if discount else batch()
     torch.save(data,folder/'inputs.pt')
     print(data['denominators'],flush=True)
     model=AutoModelForCausalLM.from_pretrained(ROOT/'assets/models/Qwen3-4B',dtype=torch.float32,

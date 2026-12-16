@@ -77,7 +77,8 @@ def apply_v7(batch, rows, *, group_size, rule=True):
     )
 
 
-SOLUTION_RULES = ('solution_median', 'solution_half', 'solution_mean', 'solution_residual', 'solution_sum')
+SOLUTION_RULES = ('solution_median', 'solution_half', 'solution_mean', 'solution_residual', 'solution_sum',
+                  'solution_discount')
 
 
 def solution_manifest(path):
@@ -230,6 +231,8 @@ def score_solution_suffixes(engine, tasks):
 
 def solution_advantage(a, b, rule):
     """Detached action-level constraints on already aligned student spans."""
+    if rule == 'solution_discount':
+        return a - torch.minimum(a.abs(), (-b).clamp_min(0))
     if rule == 'solution_median':
         return torch.clamp(a, min=b.clamp_max(0), max=b.clamp_min(0))
     mean = (a + b) * 0.5
