@@ -1,6 +1,13 @@
 --- a/src/steer_opd/training/verl_plan.py
 +++ b/src/steer_opd/training/verl_plan.py
-@@ -319,2 +319,6 @@
+@@ -194,4 +194,6 @@
+         # Leave room for the sleeping student replica and its CUDA context on the A100.
+         deployment['teacher_memory'] = 0.90 if single_gpu and loss.loss_type == 'compass_opd' else (0.92 if shared_four or settings.split_a100_rollout else 0.96)
++        if single_gpu and experiment.get('gpu', {}).get('teacher_memory') is not None:
++            deployment['teacher_memory'] = float(experiment['gpu']['teacher_memory'])
+     if dedicated:
+         schema = 'steer_verl_training_dedicated_teacher_v1'
+@@ -319,2 +321,6 @@
          _, plan['evaluation'] = evaluation_rows(validation, metadata)
 +    # External evaluation batches the two benchmarks with different rollout counts.
 +    plan['automatic_evaluation'] = False

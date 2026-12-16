@@ -118,6 +118,28 @@ def test_validate_recipe():
         validate_config(cfg)
 
 
+@pytest.mark.parametrize('arm', ['vanilla', 'v76g'])
+def test_formal_external_plan_respects_single_gpu_limits(arm, tmp_path):
+    import json
+    import os
+    import subprocess
+
+    cfg = json.loads((ROOT / f'configs/opd/dapo_tpass_{arm}_step24_rope32.json').read_text())
+    assert cfg['gpu']['teacher_memory'] == 0.60
+    cfg['gpu']['teacher_memory'] = 0.63
+    path = tmp_path / f'{arm}.json'
+    path.write_text(json.dumps(cfg))
+    output = subprocess.check_output(
+        [sys.executable, 'scripts/run_opd.py', str(path), '--check'], cwd=ROOT, text=True,
+        env={**os.environ, 'CUDA_VISIBLE_DEVICES': '', 'PYTHONPATH': str(ROOT / 'src')},
+    )
+    packet = json.loads(output)
+    settings = packet['plan']['settings']
+    assert (settings['teacher_memory'], settings['rollout_memory']) == (0.63, 0.52)
+    assert packet['plan']['actor_rope_fp32'] and settings['total_steps'] == 24
+    assert packet['verl_overrides']['actor_rollout_ref.actor.optim.lr_scheduler_type'] == 'constant'
+
+
 def test_additive_correction_preserves_vanilla_mask_and_correct_actions():
     data = dict(
         rows=[dict(token_ids=[1, 2, 3, 4])],
