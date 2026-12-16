@@ -98,7 +98,7 @@ def paired(deltas, rng):
                 null += (2 * rng.binomial(count, 0.5, size=DRAWS) - count) * (value * scale / len(d))
     p = (1 + np.count_nonzero(abs(null) >= abs(estimate) - 1e-10)) / (DRAWS + 1)
     return {'delta_pp': float(estimate), 'ci95_pp': np.quantile(boot, [0.025, 0.975]).tolist(),
-            'paired_randomization_p': p}
+            'paired_randomization_p': float(p)}
 
 
 def compare(step, full=False, methods=METHODS, *, extra_only=False):
@@ -140,7 +140,7 @@ def compare_scores(step, values, panels=('pilot',), full=False):
         bound = min(1., max(bound, n * comp['paired_randomization_p']))
         comp['holm_p'] = bound
         comp['meets_5pp'] = comp['delta_pp'] >= 5 - 1e-10
-        comp['clear_gain'] = comp['meets_5pp'] and comp['ci95_pp'][0] > 0 and bound < 0.05
+        comp['clear_gain'] = bool(comp['meets_5pp'] and comp['ci95_pp'][0] > 0 and bound < 0.05)
     return result
 
 

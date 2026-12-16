@@ -1,0 +1,69 @@
+{
+  "method": "dynamic",
+  "schedule": "formal",
+  "run_name": "formal_dapo_tpass_v76null_step24_lr1e6_maskrep_16k_gpu0_rope32_shared60",
+  "train_output_root": "outputs",
+  "student": "assets/models/Qwen3-4B",
+  "teacher": "assets/models/Qwen3.5-35B-A3B",
+  "tokenizer_paths": {
+    "student": "assets/models/Qwen3-4B",
+    "teacher": "assets/metadata/Qwen3.5-35B-A3B"
+  },
+  "input_data_dir": "data/opd/dapo_tpass_n10336_opd_train_v1",
+  "retention_policy": "minimal_v1",
+  "gpu": {
+    "ids": [
+      0
+    ],
+    "profile": "single-gpu-shared",
+    "split_a100_rollout": false,
+    "teacher_memory": 0.6,
+    "rollout_memory": 0.52,
+    "wait_seconds": 43200
+  },
+  "training": {
+    "loss": "traditional_opd",
+    "learning_rate": 1e-06,
+    "mask_repetitive_suffix": true,
+    "total_steps": 24,
+    "batch_size": 32,
+    "rollouts_per_question": 4,
+    "seed": 42,
+    "v7_pool": "solution_control",
+    "actor_rope_fp32": true,
+    "solution_manifest": "data/opd/dapo_tpass_splits_manifest_v1.json",
+    "lr_scheduler": "constant"
+  },
+  "student_sampling": {
+    "temperature": 0.7,
+    "top_p": 0.8,
+    "top_k": 20,
+    "presence_penalty": 0.0,
+    "max_response_tokens": 16384
+  },
+  "teacher_scoring": {
+    "max_context_tokens": 24576
+  },
+  "overlap_metrics": true,
+  "steering": {
+    "alpha": 0
+  },
+  "evaluation": {
+    "max_response_tokens": 16384,
+    "before_training": false,
+    "every": 24,
+    "benchmarks": {
+      "MATH-500": 500,
+      "AIME2025": 30
+    },
+    "samples_per_question": {
+      "MATH-500": 1,
+      "AIME2025": 4
+    },
+    "external": true
+  },
+  "checkpoint": {
+    "archive_every": 8,
+    "retention": "all_models_latest_state_v1"
+  }
+}

@@ -68,6 +68,8 @@ def indicators():
         ('sum', [1, 1, 0]),
         ('reversed', [1, -1, 0]),
         ('placebo', [1, 0, -1]),
+        ('self_reverse', [0, -1, 0]),
+        ('self_control', [0, 0, -1]),
         ('centered', [1, 1, -1]),
     ]:
         x, y, z = coef
@@ -115,7 +117,7 @@ def indicators():
             avg_signal=float(signal[wrong].mean()),
             eos_mean=float(signal[(offset[1:] - 1)[neg]].mean()),
         )
-        if name in ('centered', 'placebo', 'reversed'):
+        if name in ('centered', 'placebo', 'reversed', 'self_reverse', 'self_control'):
             total_vec = van + r * (vector - a)
             stats_row.update(
                 total_vanilla_norm=norm(total_vec),

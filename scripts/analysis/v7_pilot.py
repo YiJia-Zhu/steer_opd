@@ -35,6 +35,8 @@ def advantages(data, arm):
             'centered': 'external',
             'placebo': 'external',
             'reverse': 'external',
+            'self_reverse': 'external',
+            'self_control': 'external',
             'common': 'external',
             'discount': 'external',
             'discount_shuffled': 'external',
@@ -57,6 +59,10 @@ def advantages(data, arm):
         if arm in ('placebo', 'reverse'):
             means = data['inputs']['average_shuffled' if arm == 'placebo' else 'average']
             weights = [2 * (a - m) for a, m in zip(weights, means, strict=True)]
+        if arm in ('self_reverse', 'self_control'):
+            # Eliminate the external action score. Teacher reference fallback is unchanged.
+            means = data['inputs']['average_shuffled' if arm == 'self_control' else 'average']
+            weights = [a - 2 * m for a, m in zip(weights, means, strict=True)]
         if arm == 'common':
             weights = [
                 a - torch.median(torch.stack([torch.zeros_like(a), 2 * m - a, 2 * u - a]), dim=0).values
@@ -198,6 +204,8 @@ def main():
                 'centered',
                 'placebo',
                 'reverse',
+                'self_reverse',
+                'self_control',
                 'common',
                 'discount',
                 'discount_shuffled',

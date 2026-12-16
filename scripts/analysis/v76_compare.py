@@ -110,6 +110,8 @@ def verify(panel, start=0, *, reserve=False):
         'half',
         'double',
         'double_shuffled',
+        'self_control',
+        'self_reverse',
         'placebo',
         'reverse',
         'common',

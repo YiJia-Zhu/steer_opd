@@ -159,6 +159,7 @@ def test_null_reference_and_differenced_scores():
         denominators=dict(positive=40000, external=40000),
     )
     for arm, expected in [('placebo', a - u), ('reverse', a - b), ('centered', a + b - u),
+                          ('self_reverse', -b), ('self_control', -u),
                           ('common', a - torch.tensor([0., 1., 0.]))]:
         weights, count = advantages(data, arm)
         assert count == 40000
@@ -281,3 +282,84 @@ def test_paired_repeats_keep_the_question_as_the_unit():
     result = estimate(differences)
     assert result['delta_pp'] == 0.0 and result['mean_var_pp2'] == 10000.0
     assert result['slot_delta_var_pp2'] == 0 and result['better'] == result['worse'] == 1
+
+
+def test_same_question_prefers_first_student_then_only_verified_teacher(monkeypatch):
+    from types import SimpleNamespace
+    from v7 import build_solution_inputs
+    from steer_opd.math_data import prompt_ids
+    import steer_opd.training.p0_protocol as proto
+
+    tok = SimpleNamespace(
+        decode=lambda ids, **kw: f'full derivation {ids[0]}\nanswer 42',
+        apply_chat_template=lambda m, **kw: [m[0]['content']],
+    )
+    monkeypatch.setattr(proto, 'graded_correct', lambda text, gold: text.endswith(gold))
+    flags = {'a': '-++-', 'b': '--00', 'c': '----', 'd': '----', 'e': '----', 'f': '++++'}
+    rows = [
+        dict(question=q, question_id=q, token_ids=[i],
+             sv_student_positive=f[i] == '+', sv_student_negative=f[i] == '-')
+        for i in range(4) for q, f in flags.items()
+    ]
+    gold = dict.fromkeys(flags, '42')
+    cache = {q: dict(question=q, answer='42', text='teacher steps\nanswer 42',
+                     finish_reason='stop', stop_reason=None) for q in flags}
+    cache['c']['finish_reason'] = 'length'
+    cache['d']['stop_reason'] = 'repetition_detected'
+    cache['e']['text'] = 'wrong answer 17'
+    tasks, stats = build_solution_inputs(rows, tok, gold, cache, 4, rule='solution_reverse')
+    assert stats['sources'] == {'student': 2, 'teacher': 2} and stats['skipped'] == {'invalid': 12}
+    assert [i for i, _, _ in tasks] == [0, 18, 1, 7]
+    for i, prompt, suffix in tasks:
+        q = rows[i]['question_id']
+        text = 'full derivation 1\nanswer 42' if q == 'a' else cache['b']['text']
+        expected = f'{q}\nReference solution:\n{text}\nEnd of reference solution.'
+        assert prompt == list(prompt_ids(tok, expected, enable_thinking=False))
+        assert suffix == rows[i]['token_ids']
+
+
+def test_ungrouped_training_rows_are_matched_by_question(tmp_path):
+    import json
+    from v76_online import second_batch
+
+    left, right = tmp_path / 'left', tmp_path / 'right'
+    rows = [dict(q=str(q), gold=str(q), correct=q < 16, eos=True) for q in range(32) for _ in range(4)]
+    for path, batch in [(left, rows), (right, rows[::-1])]:
+        path.mkdir()
+        (path / 'outcomes.json').write_text(json.dumps(dict(rows=batch)))
+    result = second_batch(left, right)
+    assert result['correct'] == [64, 64] and result['mean_var_pp2'] == 0
+    assert result['better'] == result['worse'] == 0
+    rows[0]['gold'] = 'bad label'
+    (right / 'outcomes.json').write_text(json.dumps(dict(rows=rows)))
+    with pytest.raises(AssertionError):
+        second_batch(left, right)
+
+
+def test_passing_comparison_can_be_saved_as_json():
+    import json
+    from dapo_compare import compare_scores
+
+    panel = {b: np.zeros(n) for b, n in [('MATH-500', 500), ('AIME2025', 30)]}
+    result = compare_scores(2, {'vanilla': panel, 'gain': {b: v + 1 for b, v in panel.items()}})
+    saved = json.loads(json.dumps(result, allow_nan=False))
+    assert saved['comparisons']['gain']['clear_gain'] is True
+
+
+def test_unfinished_hits_are_separate_from_last_box(monkeypatch):
+    import v76_answer_audit as audit
+
+    monkeypatch.setattr(audit, 'PILOT', {'toy': (1, 4)})
+    monkeypatch.setattr(audit, 'graded_correct', lambda text, gold: text.endswith('{' + gold + '}'))
+    rows = {
+        ('toy', 'q', i): dict(text=x, finish_reason=finish, stop_reason=None, correct=True)
+        for i, (x, finish) in enumerate([
+            ('60 degrees', 'length'), (r'\boxed{60}', 'length'),
+            (r'</think>\boxed{60}', 'stop'), (r'\boxed{60}\boxed{6}', 'stop'),
+        ])
+    }
+    counts, _, metrics = audit.method(rows, {'q': '60'})
+    assert counts['toy']['unfinished_official_no_box'] == 1
+    assert counts['toy']['closing_tag_normal_box'] == 1
+    for k, x in [('official', 1), ('normal', 0.5), ('last_box', 0.5), ('normal_last_box', 0.25)]:
+        np.testing.assert_equal(metrics[k]['toy'], [x])
