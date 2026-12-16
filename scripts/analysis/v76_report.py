@@ -17,6 +17,7 @@ def read(path):
 def rules(a,b,u):
     clip=lambda x,y:np.clip(x,np.minimum(y,0),np.maximum(y,0))
     return dict(external=a,self=b,average=.5*(a+b),projected=clip(a,b),shuffled=clip(a,u),
+                placebo=a-u,common=a-clip(b,u),reverse=a-b,
                 agreement=a*(a*b>0),average_shuffled=.5*(a+u),
                 half=.5*(a+b)*((a+b)*a>0),half_shuffled=.5*(a+u)*((a+u)*a>0),
                 discount=a-np.minimum(np.abs(a),np.maximum(0,-b)),
@@ -150,6 +151,7 @@ def compare():
     comparisons={}
     for x,y in [('projected','shuffled'),('projected','external'),('projected','average'),
                 ('half','half_shuffled'),('half','average'),('half','external'),
+                ('common','external'),('common','placebo'),('common','reverse'),
                 ('discount','discount_shuffled'),('discount','external'),
                 ('cancel','cancel_shuffled'),('bonus','bonus_shuffled'),('penalty','penalty_shuffled'),
                 ('average','average_shuffled'),('anchored','anchored_shuffled'),('anchored','external')]:

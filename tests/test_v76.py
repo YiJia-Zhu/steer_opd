@@ -157,7 +157,8 @@ def test_null_reference_and_differenced_scores():
         ),
         denominators=dict(positive=40000, external=40000),
     )
-    for arm, expected in [('placebo', a - u), ('centered', a + b - u)]:
+    for arm, expected in [('placebo', a - u), ('reverse', a - b), ('centered', a + b - u),
+                          ('common', a - torch.tensor([0., 1., 0.]))]:
         weights, count = advantages(data, arm)
         assert count == 40000
         torch.testing.assert_close(weights[0], expected + positive)
@@ -214,3 +215,50 @@ def test_panels_are_disjoint_and_stratified():
     assert result['delta_pp'] == 6.25 and result['paired_var_pp2'] == 2.
     with pytest.raises(AssertionError):
         combine([local, local])
+
+
+def test_full_reference_check_preserves_reasoning_and_other_answers():
+    from v76_reference_quality import markers
+    from v76_repeat_check import collapse
+
+    text = 'reasoning\n\\boxed{42} \n \\boxed{42}\n\\boxed{42}\ncheck\n\\boxed{4}\n\\boxed{42}'
+    values = markers(text, 42)
+    assert (values['boxes'], values['gold_boxes'], values['adjacent']) == (5, 4, True)
+    expected = 'reasoning\n\\boxed{42}\ncheck\n\\boxed{4}\n\\boxed{42}'
+    assert collapse(text, 42) == expected and not markers(expected, 42)['adjacent']
+    assert collapse(text, '4') == text
+
+
+def test_descending_order_statistic_without_replacement():
+    from fractions import Fraction
+    from v76_reserve import order_statistic
+
+    assert order_statistic(90, 5, 4) == Fraction(91, 3)
+    assert order_statistic(90, 5, 2) == Fraction(182, 3)
+    assert order_statistic(3, 3, 1) == 3
+
+
+def test_control_permutation_is_explicit_and_stays_within_source():
+    from types import SimpleNamespace
+    from v7 import build_solution_inputs, rotate_blocks, solution_advantage
+
+    tok = SimpleNamespace(encode=lambda text, **kw: list(text),
+                          decode=lambda ids, **kw: str(ids[0]),
+                          apply_chat_template=lambda m, **kw: [m[0]['content']])
+    refs = {i: ('s', 'x' * i) for i in [1, 2, 30, 31, 32]}
+    refs[3] = ('t', 'x')
+    assert rotate_blocks(refs, tok) == {1: 2, 2: 1, 30: 31, 31: 32, 32: 30}
+    rows = [dict(question=q, question_id=q, token_ids=[i], sv_student_positive=pos,
+                 sv_student_negative=not pos) for q, i in [('left', 1), ('right', 2)] for pos in (True, False)]
+    gold = {'left': '1', 'right': '2'}
+    same, _ = build_solution_inputs(rows, tok, gold, {}, 2)
+    other, details = build_solution_inputs(rows, tok, gold, {}, 2, rule='solution_control')
+    assert not details['skipped']
+    for j, (a, b) in enumerate(zip(same, other, strict=True)):
+        assert a[0] == b[0] and a[2] == b[2]
+        assert f'solution:\n{1+j}\n' in a[1][0] and f'solution:\n{2-j}\n' in b[1][0]
+    singleton, details = build_solution_inputs(rows[:2], tok, gold, {}, 2, rule='solution_control')
+    assert singleton == [] and details['skipped'] == {'singleton': 1}
+    x = torch.tensor([3., -1., -2.])
+    y = torch.tensor([1., -2., 3.])
+    torch.testing.assert_close(solution_advantage(x, y, 'solution_control'), x-y)

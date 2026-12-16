@@ -51,7 +51,7 @@
 +                    if not hasattr(self, '_solutions'):
 +                        self._solutions = load_solutions(self.steer_plan, self._sv_train_gold)
 +                    tasks, details = build_solution_inputs(rows, self.scorer.codecs['student'].tokenizer,
-+                        self._sv_train_gold, self._solutions, self.steer_plan['settings']['rollout_n'])
++                        self._sv_train_gold, self._solutions, self.steer_plan['settings']['rollout_n'], rule=self.steer_plan['v7_pool'])
 +                    conditional = {}
 +                    if tasks:
 +                        conditional, = self.actor_rollout_wg.score_solution_suffixes(tasks)

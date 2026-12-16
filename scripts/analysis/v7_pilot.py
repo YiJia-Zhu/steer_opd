@@ -34,6 +34,8 @@ def advantages(data, arm):
             'double_shuffled': 'half_shuffled',
             'centered': 'external',
             'placebo': 'external',
+            'reverse': 'external',
+            'common': 'external',
             'discount': 'external',
             'discount_shuffled': 'external',
         }.get(arm, arm)
@@ -52,8 +54,16 @@ def advantages(data, arm):
                     weights, data['inputs']['average'], data['inputs']['average_shuffled'], strict=True
                 )
             ]
-        if arm == 'placebo':
-            weights = [2 * (a - u) for a, u in zip(weights, data['inputs']['average_shuffled'], strict=True)]
+        if arm in ('placebo', 'reverse'):
+            means = data['inputs']['average_shuffled' if arm == 'placebo' else 'average']
+            weights = [2 * (a - m) for a, m in zip(weights, means, strict=True)]
+        if arm == 'common':
+            weights = [
+                a - torch.median(torch.stack([torch.zeros_like(a), 2 * m - a, 2 * u - a]), dim=0).values
+                for a, m, u in zip(
+                    weights, data['inputs']['average'], data['inputs']['average_shuffled'], strict=True
+                )
+            ]
         if arm in ('double', 'double_shuffled'):
             weights = [2 * v for v in weights]
         count = data['denominators'][source]
@@ -187,6 +197,8 @@ def main():
                 'double_shuffled',
                 'centered',
                 'placebo',
+                'reverse',
+                'common',
                 'discount',
                 'discount_shuffled',
                 'restore',

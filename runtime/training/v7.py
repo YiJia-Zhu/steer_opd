@@ -78,7 +78,7 @@ def apply_v7(batch, rows, *, group_size, rule=True):
 
 
 SOLUTION_RULES = ('solution_median', 'solution_half', 'solution_mean', 'solution_residual', 'solution_sum',
-                  'solution_discount')
+                  'solution_discount', 'solution_control')
 
 
 def solution_manifest(path):
@@ -133,7 +133,31 @@ def load_solutions(plan, gold):
     return out
 
 
-def build_solution_inputs(rows, tokenizer, gold, fallback, group_size):
+def rotate_blocks(refs, tokenizer):
+    """Minimum total length range for consecutive pairs/triples within each source."""
+    bins = {}
+    for q, (source, text) in refs.items():
+        length = len(tokenizer.encode(text, add_special_tokens=False))
+        bins.setdefault(source, []).append((length, q))
+    mapping = {}
+    for group in bins.values():
+        group.sort()
+        if len(group) == 1:
+            continue
+        parts = {0: (0, [])}
+        for i in range(2, len(group) + 1):
+            parts[i] = min(
+                (parts[i - n][0] + group[i - 1][0] - group[i - n][0],
+                 parts[i - n][1] + [group[i - n:i]])
+                for n in (2, 3) if i - n in parts
+            )
+        for block in parts[len(group)][1]:
+            for (_, q), (_, other) in zip(block, block[1:] + block[:1], strict=True):
+                mapping[q] = other
+    return mapping
+
+
+def build_solution_inputs(rows, tokenizer, gold, fallback, group_size, *, rule=None):
     from steer_opd.math_data import prompt_ids
     from steer_opd.training.p0_protocol import graded_correct
 
@@ -141,6 +165,7 @@ def build_solution_inputs(rows, tokenizer, gold, fallback, group_size):
     for i, r in enumerate(rows):
         groups.setdefault(r['question_id'], []).append(i)
     tasks, sources, skipped = [], Counter(), Counter()
+    refs, eligible = {}, {}
     for q, indices in groups.items():
         question = rows[indices[0]]['question']
         if (
@@ -179,6 +204,15 @@ def build_solution_inputs(rows, tokenizer, gold, fallback, group_size):
                 skipped['invalid'] += len(wrong)
                 continue
             source = 'teacher'
+        refs[q] = (source, text)
+        eligible[q] = (question, wrong)
+    control = rule == 'solution_control'
+    mapping = rotate_blocks(refs, tokenizer) if control else {q: q for q in refs}
+    for q, (question, wrong) in eligible.items():
+        if q not in mapping:
+            skipped['singleton'] += len(wrong)
+            continue
+        source, text = refs[mapping[q]]
         prompt = list(
             prompt_ids(
                 tokenizer,
@@ -231,6 +265,8 @@ def score_solution_suffixes(engine, tasks):
 
 def solution_advantage(a, b, rule):
     """Detached action-level constraints on already aligned student spans."""
+    if rule == 'solution_control':
+        return a - b
     if rule == 'solution_discount':
         return a - torch.minimum(a.abs(), (-b).clamp_min(0))
     if rule == 'solution_median':
@@ -256,7 +292,7 @@ def route_solutions(batch, rows, scored, conditional, rule):
     residual = rule == 'solution_residual'
     for i, (r, reply) in enumerate(zip(rows, scored, strict=True)):
         if i not in conditional:
-            if r['sv_student_negative'] and not residual:
+            if r['sv_student_negative'] and not residual and rule != 'solution_control':
                 tensors['response_mask'][i].zero_()
                 raw[i].zero_()
             continue

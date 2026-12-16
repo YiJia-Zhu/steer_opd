@@ -111,6 +111,8 @@ def verify(panel, start=0, *, reserve=False):
         'double',
         'double_shuffled',
         'placebo',
+        'reverse',
+        'common',
         'centered',
         'discount',
         'discount_shuffled',

@@ -287,6 +287,8 @@ SYMBOL_MAP: dict[str, str] = {
     "solution_residual": "aux_d",
     "solution_sum": "aux_e",
     "solution_discount": "aux_f",
+    "solution_control": "aux_g",
+    "rotate_blocks": "batch_permute",
     "solution_scoring": "aux_phase",
     "solution_stats": "aux_status",
     "v7_pool": "batch_rule",
@@ -710,7 +712,7 @@ CREDENTIAL_RE = re.compile(
 # (excluding third-party library names like `easysteer` / `vllm.model_hooks.steering` which
 # are imported from the installed wheel).
 FORBIDDEN_RESEARCH_TERMS: tuple[str, ...] = (
-    "solution_manifest", "solution_discount", "solution_sum", "solution_half", "solution_residual", "solution_mean", "solution_median",
+    "solution_control", "rotate_blocks", "solution_manifest", "solution_discount", "solution_sum", "solution_half", "solution_residual", "solution_mean", "solution_median",
     "score_solution_suffixes", "build_solution_inputs", "solution_advantage", "route_solutions",
     "v7_pool", "apply_v7", "V7", "v61_", "v51_", "V6.1", "V5.1", "cs_opd", "srpo", "lambda_grpo",
     "spherical_proto_neg", "wrong_minus_right", "right_minus_wrong", "pooled_advantage", "verified_residual", "sibling_credit",

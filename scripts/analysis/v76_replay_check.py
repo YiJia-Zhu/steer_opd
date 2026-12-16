@@ -42,11 +42,17 @@ def main():
         zip(x.ids, x.prompts['same'], [rows[i]['token_ids'] for i in x.ids], strict=True)
     )
     assert stats['sources'] == {'student': 32, 'teacher': 19} and stats['input_tokens'] == 332823
+    other_tasks, other_stats = build_solution_inputs(rows, x.tok, gold, cache, 4, rule='solution_control')
+    assert sorted(other_tasks) == list(
+        zip(x.ids, x.prompts['shuffled'], [rows[i]['token_ids'] for i in x.ids], strict=True)
+    ) and not other_stats['skipped']
     pad = lambda arr: torch.nn.utils.rnn.pad_sequence(arr, batch_first=True)
     tensor = lambda a: pad(torch.from_numpy(a).float().split(x.n.tolist()))
     mask = tensor(np.ones_like(x.a)).bool()
     scores = torch.from_numpy(np.load(x.DEST / 'same.npy')).float()
     conditional = dict(zip(x.ids, scores.split(x.n[x.ids].tolist()), strict=True))
+    other_lp = torch.from_numpy(np.load(x.DEST / 'shuffled.npy')).float()
+    unrelated = dict(zip(x.ids, other_lp.split(x.n[x.ids].tolist()), strict=True))
     data = x.L(dest / 'controls/inputs.pt')['inputs']
     old = x.L(dest / 'inputs.pt')['inputs']
     scored = []
@@ -62,12 +68,13 @@ def main():
             )
         )
     from v7_gradient import discount_batch
-    out = {'inputs': stats}
+    out = {'inputs': stats, 'control_inputs': other_stats}
     for rule, target in [
         ('solution_half', data['half']),
         ('solution_discount', discount_batch()['inputs']['discount']),
         ('solution_sum', [2*v for v in data['half']]),
         ('solution_mean', data['average']),
+        ('solution_control', [2*(a-u) for a,u in zip(data['external'], data['average_shuffled'], strict=True)]),
         ('solution_median', old['projected']),
     ]:
         batch = SimpleNamespace(
@@ -80,7 +87,8 @@ def main():
             ),
             meta_info={},
         )
-        record = route_solutions(batch, rows, scored, conditional, rule)
+        lp = unrelated if rule == 'solution_control' else conditional
+        record = route_solutions(batch, rows, scored, lp, rule)
         ref = pad(target) + pad(data['positive'])
         err = (batch.batch['advantages'] - ref).abs()
         assert float(err.max()) < 1.0e-5 and record['total_valid_tokens'] == 191811

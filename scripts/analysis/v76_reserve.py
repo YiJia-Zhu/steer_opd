@@ -1,8 +1,11 @@
 """Pair methods on each machine, then estimate the balanced mean on disjoint sets of questions."""
 
+from fractions import Fraction
+from math import comb
+
 import numpy as np
-from v76_items import BASE
-from v76_compare import paired, verify
+from v76_items import BASE, read
+from v76_compare import compare, graded_correct, paired, verify
 from steer_opd.resumable_core import atomic_json
 
 
@@ -35,6 +38,44 @@ def combine(panels):
     return result
 
 
+def order_statistic(n, count, largest_rank):
+    """Expectation of the given descending rank in a uniform subset, without replacement."""
+    assert 1 <= largest_rank <= count <= n
+    total = sum(
+        x * comb(x - 1, count - largest_rank) * comb(n - x, largest_rank - 1)
+        for x in range(1, n + 1)
+    )
+    return Fraction(total, comb(n, count))
+
+
+def sensitivity(panel, local, remote):
+    """Post-hoc sensitivity only. Do not modify stored results or the primary estimand."""
+    item = read(panel / 'items.json')['qset'][7]
+    assert item == dict(
+        id='q007', answer='606',
+        question='We randomly choose 5 distinct positive integers less than or equal to 90. '
+        'What is the floor of 10 times the expected value of the fourth largest number?',
+    )
+    gold = str(int(10 * order_statistic(90, 5, 4)))
+    ids = read(panel / 'ids.json')
+    rows, totals = {}, {}
+    for name in local['methods']:
+        records = read(panel / name / 'results.json')['rows']
+        assert sum(r['correct'] for r in records) == local['methods'][name]['correct']
+        for r in records:
+            r['answer'] = None
+            if r['q'] == item['id']:
+                r.update(gold=gold, correct=r['stop'] == 'stop' and graded_correct(r['text'], gold))
+        rows[name] = records
+        totals[name] = sum(r['correct'] for r in records)
+    contrasts = {}
+    for key in local['contrasts']:
+        second, first = key.split('_minus_')
+        contrasts[key] = compare(rows[first], rows[second], ids)
+    summary = combine([(dict(local, contrasts=contrasts), ''), (remote, 'remote_')])
+    return dict(original=item, adjusted_answer=gold, local_correct=totals, combined=summary)
+
+
 if __name__ == '__main__':
     path = BASE / 'v76_checks'
     reports = [
@@ -44,5 +85,7 @@ if __name__ == '__main__':
     assert all(r['n'] == 32 for r, _ in reports)
     contrasts = combine(reports)
     atomic_json(path / 'reserve_contrasts.json', contrasts)
+    adjusted = sensitivity(path / 'reserve32', reports[0][0], reports[1][0])
+    atomic_json(path / 'reserve_sensitivity.json', adjusted)
     for k, v in contrasts.items():
         print(k, v)
