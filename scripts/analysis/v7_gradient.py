@@ -48,6 +48,11 @@ def batch():
     assert int(mask.sum())==293881 and mask[active].all()
     signals={'positive':x.pos,'external':a,'projected':med(a,b),'vanilla':x.a*mask,
              'self':b,'shuffled':med(a,c),'agreement':a*(a*b>0),'average':(a+b)*.5}
+    if os.getenv('V76_SECOND')=='1':
+        mean=(a+b)*.5
+        control=(a+c)*.5
+        signals={'half':mean*(mean*a>0),'half_shuffled':control*(control*a>0),
+                 'average_shuffled':control,'external':a,'positive':x.pos,'average':mean,'vanilla':x.a*mask}
     for key,v in signals.items():
         assert np.isfinite(v).all()
         if key not in ('positive','vanilla'):assert not v[~x.w].any()
@@ -58,7 +63,7 @@ def batch():
     return data
 
 
-def measure(model,rows,advantages,denominator):
+def backward(model,rows,advantages,denominator):
     model.zero_grad(set_to_none=True)
     for r,weights in zip(rows,advantages,strict=True):
         if not weights.any():continue
@@ -74,6 +79,10 @@ def measure(model,rows,advantages,denominator):
                     w[j:j+1024],use_reentrant=False) for j in range(0,len(w),1024)]
             loss=sum(losses)/denominator
         loss.backward()
+
+
+def measure(model,rows,advantages,denominator):
+    backward(model,rows,advantages,denominator)
     grad=[]
     for p in model.parameters():
         assert p.grad is not None and p.grad.dtype==torch.float32
@@ -86,14 +95,15 @@ def main():
     from steer_opd.resumable_core import require_gpu,atomic_json
     from transformers import AutoModelForCausalLM
     require_gpu()
-    DEST.mkdir(exist_ok=True)
-    target=DEST/'gradients.json'
+    folder=DEST/'controls' if os.getenv('V76_SECOND')=='1' else DEST
+    folder.mkdir(exist_ok=True)
+    target=folder/'gradients.json'
     assert not target.exists()
     torch.manual_seed(42)
     torch.backends.cuda.matmul.allow_tf32=False
     torch.cuda.set_per_process_memory_fraction(float(os.environ['V7_MEMORY_FRACTION']))
     data=batch()
-    torch.save(data,DEST/'inputs.pt')
+    torch.save(data,folder/'inputs.pt')
     print(data['denominators'],flush=True)
     model=AutoModelForCausalLM.from_pretrained(ROOT/'assets/models/Qwen3-4B',dtype=torch.float32,
             device_map='cuda:0',local_files_only=True,attn_implementation='flash_attention_2')
@@ -108,13 +118,15 @@ def main():
         gram=result['gram']
         gram[key]={}
         for prev,g in grads.items():
-            val=sum(float(torch.dot(a,b)) for a,b in zip(grads[key],g,strict=True))
+            val=sum(float(torch.dot(x.double(),y.double()))
+                    for a,b in zip(grads[key],g,strict=True)
+                    for x,y in zip(a.split(4000000),b.split(4000000),strict=True))
             assert np.isfinite(val)
             gram[key][prev]=gram[prev][key]=val
         result['times'][key]=time.monotonic()-t
         result['peak_gib']=torch.cuda.max_memory_allocated()/2**30
         print(key,float(np.sqrt(gram[key][key])),result['times'][key],result['peak_gib'],flush=True)
-        atomic_json(DEST/'partial.json',result)
+        atomic_json(folder/'partial.json',result)
     atomic_json(target,result)
 
 

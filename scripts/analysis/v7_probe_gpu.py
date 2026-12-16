@@ -14,7 +14,7 @@ import run_on_idle_gpus as gpu
 
 
 def launch(name):
-    probes = {'gradient': ('opd', [], 0.77), 'replay': ('opd', [], 0.48), 'geometry': ('easysteer', ['--capture'], 0.60), 'teacher': ('easysteer', [], 0.60),
+    probes = {'pilot': ('opd', [], 0.78), 'segments': ('opd', [], 0.52), 'gradient': ('opd', [], 0.77), 'replay': ('opd', [], 0.48), 'geometry': ('easysteer', ['--capture'], 0.60), 'teacher': ('easysteer', [], 0.60),
               'update': ('opd', [], 0.55), 'update71': ('opd', ['--smooth'], 0.55),
               'generate': ('opd', ['v71'], 0.55), 'generate72': ('opd', ['v72'], 0.55)}
     env_name, args, fraction = probes[name]
