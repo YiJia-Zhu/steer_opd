@@ -385,3 +385,51 @@ def test_unfinished_hits_are_separate_from_last_box(monkeypatch):
     assert counts['toy']['closing_tag_normal_box'] == 1
     for k, x in [('official', 1), ('normal', 0.5), ('last_box', 0.5), ('normal_last_box', 0.25)]:
         np.testing.assert_equal(metrics[k]['toy'], [x])
+
+
+def test_gap_change_is_paired_across_schedules():
+    from v76_change import changes
+
+    def arm(math, aime):
+        return {'MATH-500': np.array(math), 'AIME2025': np.array(aime)}
+
+    a = {'vanilla': arm([0, 0], [0, 0]), 'v76g': arm([1, 0], [0.25, 0])}
+    b = {'vanilla': arm([0, 1], [0, 0.25]), 'v76g': arm([1, 1], [0.25, 0.25])}
+    matched = changes(a, b)
+    assert matched['vanilla']['delta_pp'] == matched['v76g']['delta_pp'] == 31.25
+    assert matched['gap']['delta_pp'] == matched['gap']['var_pp2']['macro'] == 0
+    b['v76g'] = a['v76g']
+    assert changes(a, b)['gap']['delta_pp'] == -31.25
+
+
+def test_positive_only_groups_with_incomplete_peers():
+    from v76_online import routing
+
+    rows = [dict(q=q, correct=f == '+', wrong=f == '-', length=3)
+            for q, group in enumerate(('++++', '++00', '+-00', '0000')) for f in group]
+    event = dict(pos_grpo_trajectories=3, pos_allright_skipped=4, pos_grpo_tokens=9,
+                 neg_opd_trajectories=1, neg_opd_tokens=2, invalid_trajectories=8, total_valid_tokens=11)
+    summary = routing(dict(rows=rows), event)
+    assert summary['reinforced_without_normal_wrong'] == 2
+    assert summary['no_normal_answer'] == 1
+    with pytest.raises(AssertionError):
+        routing(dict(rows=rows), {**event, 'pos_grpo_tokens': 10})
+
+
+def test_initial_mode_is_opt_in_and_excludes_checkpoints(monkeypatch):
+    from types import SimpleNamespace
+    import eval_quick_suite as suite
+    from v76_modes import CLOSE, tags
+
+    tok = SimpleNamespace(apply_chat_template=lambda messages, **kw: kw['enable_thinking'])
+    assert suite.render_prompt(tok, {'question': 'x'}) is False
+    assert suite.render_prompt(tok, {'question': 'x'}, enable_thinking=True) is True
+    for invalid in (['--step', '24'], ['--step', '0', '--checkpoint-dir', 'example']):
+        monkeypatch.setattr(sys, 'argv', ['eval', '--run-dir', '.', '--output', '.',
+                                          '--initial-thinking', *invalid])
+        with pytest.raises(SystemExit) as err:
+            suite.main()
+        assert err.value.code == 2
+    count = tags([{'token_ids': [17, CLOSE]}, {'token_ids': [CLOSE, 18, CLOSE]}])
+    assert count['first'] == 1 and count['any_close'] == 2
+    assert count['close_counts'] == {1: 1, 2: 1}

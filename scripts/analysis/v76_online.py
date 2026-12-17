@@ -12,6 +12,26 @@ from v76_compare import paired
 from steer_opd.resumable_core import atomic_json
 
 
+def routing(batch, event):
+    rows = batch['rows']
+    correct = Counter(r['q'] for r in rows if r['correct'])
+    wrong = Counter(r['q'] for r in rows if r['wrong'])
+    assert set(Counter(r['q'] for r in rows).values()) == {4}
+    active = [r for r in rows if r['correct'] and correct[r['q']] < 4]
+    assert event['pos_grpo_trajectories'] == len(active)
+    assert event['pos_allright_skipped'] == sum(correct.values()) - len(active)
+    assert event['pos_grpo_tokens'] == sum(r['length'] for r in active)
+    assert event['neg_opd_trajectories'] == sum(wrong.values())
+    assert event['invalid_trajectories'] == len(rows) - sum(correct.values()) - sum(wrong.values())
+    assert event['total_valid_tokens'] == event['pos_grpo_tokens'] + event['neg_opd_tokens']
+    return dict(
+        positive_tokens=event['pos_grpo_tokens'], negative_tokens=event['neg_opd_tokens'],
+        reinforced=len(active), all_correct_skipped=event['pos_allright_skipped'],
+        reinforced_without_normal_wrong=sum(not wrong[r['q']] for r in active),
+        no_normal_answer=len({r['q'] for r in rows} - set(correct) - set(wrong)),
+    )
+
+
 def first_batch(control, trial):
     with np.load(next(control.glob("*.npz"))) as a, np.load(next(trial.glob("*.npz"))) as b:
         assert set(a.files) == set(b.files)

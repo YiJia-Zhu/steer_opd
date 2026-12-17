@@ -3,11 +3,12 @@
 import argparse
 from collections import Counter
 import json
+from pathlib import Path
 
 import numpy as np
 
 from v76_sources import ROOT, activate_verl, audit, load_solutions
-from v76_online import D, first_batch, second_batch
+from v76_online import D, first_batch, routing, second_batch
 from v7_compare import training_receipts
 from v76_report import read
 from v76_compare import paired
@@ -29,6 +30,26 @@ def totals(rows):
     )
 
 
+def history(run, name, steps):
+    """Walk completed prior runs without moving any events into the extension."""
+    plan = read(run / 'metadata/plan.json')
+    target = plan['settings']['total_steps']
+    start = plan.get('resume_source', {}).get('step', 0)
+    assert 0 <= start < steps <= target <= 64
+    events, paths = [], []
+    if start:
+        previous = (ROOT / Path(plan['resume_source']['source_plan'])).parents[1]
+        assert previous.name == run.name.replace(f'_step{target}_', f'_step{start}_')
+        events, paths = history(previous, name, start)
+    for line in (run / 'logs/training_events.jsonl').read_text().splitlines():
+        event = json.loads(line)
+        if event['event'] in ('optimizer_update_committed', 'solution_stats') and event['step'] <= steps:
+            assert event['step'] > start
+            events.append(event)
+    paths.extend(D / f'steps{target}' / name / f'{i:02d}' for i in range(start + 1, steps + 1))
+    return events, paths
+
+
 def main(steps):
     activate_verl()
     from transformers import AutoTokenizer
@@ -38,16 +59,17 @@ def main(steps):
     receipts = []
     out = {'steps': steps, 'methods': {}, 'references': {}}
     for name in methods:
-        cfg = read(ROOT / f'configs/opd/dapo_tpass_{name}_step24_rope32.json')
+        target = 24 if steps <= 24 else steps
+        cfg = read(ROOT / f'configs/opd/dapo_tpass_{name}_step{target}_rope32.json')
         (run,) = ROOT.glob('outputs/step_4_train/ablation/*/*/shared/' + cfg['run_name'])
         plan = read(run / 'metadata/plan.json')
         receipts.append(training_receipts(run, steps))
         assert receipts[-1] == receipts[0] and receipts[-1]['actor_rope_fp32']
-        events = [json.loads(line) for line in (run / 'logs/training_events.jsonl').read_text().splitlines()]
-        updates = [e for e in events if e['event'] == 'optimizer_update_committed'][:steps]
+        events, paths = history(run, name, steps)
+        updates = [e for e in events if e['event'] == 'optimizer_update_committed']
         assert [e['step'] for e in updates] == list(range(1, steps + 1))
         assert all(e['metrics']['actor/lr'] == [1e-6] for e in updates)
-        paths = panels[name] = [D / 'steps24' / name / f'{i:02d}' for i in range(1, steps + 1)]
+        panels[name] = paths
         batches = [read(p / 'outcomes.json') for p in paths]
         qs = [set(r['q'] for r in batch['rows']) for batch in batches]
         assert len(set.union(*qs)) == 32 * steps
@@ -62,10 +84,12 @@ def main(steps):
         gold = {q['id']: str(q['answer']) for q in read(ROOT / plan['input_data_dir'] / 'questions_source.json')}
         tok = AutoTokenizer.from_pretrained(ROOT / cfg['student'], local_files_only=True)
         cache = load_solutions(plan, gold)
-        scores = [e for e in events if e['event'] == 'solution_stats'][:steps]
+        scores = [e for e in events if e['event'] == 'solution_stats']
         question_count, uses = Counter(), Counter()
+        out['routing'] = []
         for i, (path, event) in enumerate(zip(paths, scores, strict=True), 1):
             assert event['step'] == i
+            out['routing'].append(routing(batches[i - 1], event))
             ref = audit(path, tok, cache, gold, rule=plan['v7_pool'])
             for k in ('sources', 'skipped', 'input_tokens', 'max_length'):
                 if ref[k] != event[k]:
@@ -90,5 +114,5 @@ def main(steps):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--steps', type=int, choices=range(1, 25), default=24)
+    parser.add_argument('--steps', type=int, choices=range(1, 65), default=24)
     main(parser.parse_args().steps)
