@@ -17,6 +17,7 @@ from steer_opd.training.verl_entry import activate_verl
 
 BASE = CACHE / "v77"
 TEACHER = "Qwen3.5-35B-A3B"
+ALL_ROWS = (None, "vanilla", "filtered")
 
 
 def sha(path):
@@ -125,11 +126,44 @@ def rewards(rows, *, positive_only=False):
 def fuse(method, a, b):
     if method == "sensitivity":
         return -torch.expm1(-b.abs()) * a
-    if method == "reverse":
+    if method in ("reverse", "pcgrad"):
         return a - b
     if method == "opsd":
         return b
     raise ValueError(method)
+
+
+def filter_only(flags, vanilla, a, b):
+    """Apply reference sensitivity on normal mistakes, otherwise copy vanilla."""
+    weights = []
+    for (_, good, bad), v, x, y in zip(flags, vanilla, a, b, strict=True):
+        if good and bad or v.shape != x.shape or v.shape != y.shape:
+            raise ValueError("Invalid reference filter inputs")
+        if bad and not torch.equal(v, x):
+            raise ValueError("Misaligned vanilla and error signals")
+        weights.append(fuse("sensitivity", x, y) if bad else v)
+    return weights
+
+
+def prepare_filter(k):
+    """Reuse the scored first batch. Do not resample or rerank references."""
+    folder = BASE / k
+    flags = read(folder / "grades1.json")["flags"]
+    v = torch.load(folder / "vanilla/step1.pt", map_location="cpu", weights_only=True)
+    s = torch.load(folder / "signals.pt", map_location="cpu", weights_only=True)
+    assert v["arm"] == "vanilla" and v["step"] == 1 and v["grades"] == sha(folder / "grades1.json")
+    weights = filter_only(flags, v["weights"], s["a"], s["b"])
+    full = torch.load(folder / "sensitivity/step1.pt", map_location="cpu", weights_only=True)
+    assert full["rows"] == v["rows"] and full["grades"] == v["grades"]
+    assert all(torch.equal(w, r) for (_, _, bad), w, r in zip(flags, weights, full["weights"], strict=True) if bad)
+    packet(k, v["rows"], "filtered", weights, v["denominator"], lr=v["lr"])
+
+
+def prepare_projection(k):
+    folder = BASE / k
+    v = torch.load(folder / "reverse/step1.pt", map_location="cpu", weights_only=True)
+    assert v["arm"] == "reverse" and v["step"] == 1 and v["grades"] == sha(folder / "grades1.json")
+    packet(k, v["rows"], "pcgrad", v["weights"], v["denominator"], lr=v["lr"])
 
 
 def packet(k, rows, arm, adv, denom, step=1, lr=1e-5):
@@ -144,6 +178,10 @@ def packet(k, rows, arm, adv, denom, step=1, lr=1e-5):
         original.append(read(DEST / "qwen_remote.json")["content_id"])
     obj = dict(mode="update", arm=arm, step=step, originals=original, rows=compact, weights=adv,
                denominator=denom, lr=lr, grades=sha((folder if step == 2 else folder.parent) / f"grades{step}.json"))
+    if arm == "pcgrad":
+        flags = read((folder if step == 2 else folder.parent) / f"grades{step}.json")["flags"]
+        assert all(good or wrong or not w.any() for (_, good, wrong), w in zip(flags, adv, strict=True))
+        obj["positive"] = [good for _, good, _ in flags]
     if step == 2:
         prev = bound(folder / "step1.pt", folder / "update1.json")
         assert prev["arm"] == arm and prev["lr"] == lr
@@ -210,7 +248,7 @@ def scoring(k, rows, tok, gold, arm=None):
         assert not info["skipped"]
         refs = {i: p for i, p, y in tasks}
     for i, r in enumerate(rows):
-        if arm and arm != "vanilla" and not r["sv_student_negative"]:
+        if arm not in ALL_ROWS and not r["sv_student_negative"]:
             continue
         y = r["token_ids"]
         plan = training_alignment(y, student, teacher, sampled_stop_id=r.get("sampled_stop_id"))
@@ -244,7 +282,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("keys", nargs="+", choices=MODELS)
     parser.add_argument("--arm")
+    initial = parser.add_mutually_exclusive_group()
+    initial.add_argument("--filter-first", action="store_true")
+    initial.add_argument("--project-first", action="store_true")
     args = parser.parse_args()
     torch.set_num_threads(2)
     for key in args.keys:
-        prepare(key, args.arm)
+        if args.filter_first or args.project_first:
+            if args.arm:
+                parser.error("First-batch options cannot take --arm")
+            (prepare_filter if args.filter_first else prepare_projection)(key)
+        else:
+            prepare(key, args.arm)

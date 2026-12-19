@@ -4,7 +4,7 @@ from collections import Counter
 
 import torch
 
-from v77_stage import (BASE, MODELS, TEACHER, DEST, ByteLevelCodec, activate_verl, bound, fuse,
+from v77_stage import (ALL_ROWS, BASE, MODELS, TEACHER, DEST, ByteLevelCodec, activate_verl, bound, filter_only, fuse,
                        identity, packet, prepare_geometry, read, rewards, rows_for, save, sha, tokenizer)
 from dynamic_sv import repetitive_suffix_keep_length
 from steer_opd.math_data import prompt_ids
@@ -27,7 +27,7 @@ def materialize(k, arm=None):
     tt = bound(folder / "teacher.json", folder / "teacher.result.json", tm)["scores"]
     student_rows = read(folder / "student.json")["inputs"]
     teacher_rows = read(folder / "teacher.json")["inputs"]
-    expected = {str(i) for i, r in enumerate(rows) if arm in (None, "vanilla") or r["sv_student_negative"]}
+    expected = {str(i) for i, r in enumerate(rows) if arm in ALL_ROWS or r["sv_student_negative"]}
     assert set(ss) == set(tt) == set(student_rows) == set(teacher_rows) == expected
     pos, _ = rewards(rows, positive_only=True)
     n, n_vanilla = sum(w.numel() for w in pos if w.any()), 0
@@ -73,6 +73,11 @@ def materialize(k, arm=None):
         torch.save(dict(a=a, b=b, pos=pos, n=n, source=[sha(folder / name) for name in
                    ("student.result.json", "teacher.result.json")]), folder / "signals.pt")
         for method in ([arm] if arm else ["sensitivity", "reverse"]):
+            if method == "filtered":
+                flags = read(folder / "grades2.json")["flags"]
+                weights = filter_only(flags, vanilla, a, b)
+                packet(k, rows, method, weights, n_vanilla, step=step)
+                continue
             weights = [p + fuse(method, x, y) for x, y, p in zip(a, b, pos, strict=True)]
             packet(k, rows, method, weights, max(n, 40000), step=step)
 

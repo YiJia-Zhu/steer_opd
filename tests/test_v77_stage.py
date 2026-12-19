@@ -127,3 +127,45 @@ def test_one_method_requires_qwen_and_two_other_strict_wins():
     del cases["olmo"]["grpo"]
     with pytest.raises(ValueError):
         decision(cases, "sensitivity")
+
+
+def test_incremental_filter_keeps_nonnegative_and_invalid_paths():
+    from v77_stage import filter_only
+
+    flags = [("q", True, False), ("q", False, True), ("q", False, False)]
+    vanilla = [torch.tensor([2., -2.]), torch.tensor([1., -1.]), torch.tensor([.1, 0.])]
+    zero = torch.zeros(2)
+    ref = torch.tensor([0., .2])
+    out = filter_only(flags, vanilla, [zero, vanilla[1], zero], [zero, ref, zero])
+    assert torch.equal(out[0], vanilla[0]) and torch.equal(out[2], vanilla[2])
+    assert out[1][0] == 0. and -1 < out[1][1] < 0
+    with pytest.raises(ValueError):
+        filter_only(flags, vanilla, [zero] * 3, [zero, ref, zero])
+
+
+@pytest.mark.parametrize("wrong", [[-3., 1., 2.], [3., -1., 2.], [0., 0., 0.]])
+def test_global_projection_preserves_support_not_each_layer(wrong):
+    from v77_train import projected_backward
+
+    model = torch.nn.Linear(2, 1)
+    p = torch.tensor([1., -2., 1.])
+    w = torch.tensor(wrong)
+    task = dict(rows=[p, w, 0*w], weights=[torch.ones(1), torch.ones(1), torch.zeros(1)],
+                positive=[True, False, False], denominator=2)
+    calls = []
+
+    def backward(model, rows, weights, denom):
+        assert len(rows) == len(weights) == 1 and denom == 2
+        calls.append(rows[0])
+        model(torch.tensor([[rows[0][0], rows[0][1]]])).sum().backward()
+        model.bias.grad.copy_(rows[0][2:])
+        for param in model.parameters():
+            param.grad.div_(denom)
+
+    stats = projected_backward(model, task, backward)
+    assert len(calls) == 2
+    actual = torch.cat([x.grad.flatten() for x in model.parameters()])
+    expected = (p + w - min(0., p@w/(p@p))*p)/2
+    torch.testing.assert_close(actual, expected)
+    assert (actual @ p) >= (p @ p)/2 - 1.e-6
+    assert stats["after_K"] == pytest.approx(max(1, float(1 + p@w/(p@p))))

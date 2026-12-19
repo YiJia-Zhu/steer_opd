@@ -1,5 +1,6 @@
 """FP32 master weights and AdamW state for exactly one or two full-batch updates."""
 from hashlib import sha256
+import math
 from pathlib import Path
 import time
 
@@ -36,6 +37,43 @@ def advance(param, grad, lr, first=None):
         v.mul_(b2).addcmul_(g, g, value=1 - b2)
         p.mul_(1 - lr * .01)
         p.addcdiv_(m, v.sqrt().div_((1 - b2 ** t) ** .5).add_(1e-8), value=-lr / (1 - b1 ** t))
+
+
+def project_wrong(model, positive):
+    """Replace W in p.grad by P + W - min(0, <P,W> / ||P||²) P, globally."""
+    sums = torch.zeros(3, device=next(model.parameters()).device, dtype=torch.float64)
+    for name, p in model.named_parameters():
+        if p.grad is None or p.grad.dtype != torch.float32 or p.grad.shape != positive[name].shape:
+            raise ValueError(f"Missing or inconsistent branch at {name}")
+        for a, b in zip(positive[name].flatten().split(1 << 21), p.grad.flatten().split(1 << 21), strict=True):
+            x, y = a.to(device=b.device, dtype=torch.float64), b.double()
+            sums += torch.stack((x @ x, x @ y, y @ y))
+    pp, pw, ww = sums.tolist()
+    if not all(map(math.isfinite, (pp, pw, ww))):
+        raise ValueError("Nonfinite gradient geometry")
+    conflict = min(0., pw / pp) if pp else 0.
+    for name, p in model.named_parameters():
+        for a, b in zip(positive[name].flatten().split(1 << 21), p.grad.view(-1).split(1 << 21), strict=True):
+            b.add_(a.to(b.device), alpha=1. - conflict)
+    return dict(positive_norm=pp**.5, wrong_norm=ww**.5, ratio=(ww/pp)**.5 if pp else None,
+                cosine=pw/(pp*ww)**.5 if pp and ww else None, correction=-conflict,
+                before_K=1.+pw/pp if pp else None, after_K=1.+pw/pp-conflict if pp else None)
+
+
+def projected_backward(model, task, backward):
+    """Disjoint trajectories give two independent gradients with one shared denominator."""
+    pos, neg = [], []
+    for row, weight, good in zip(task["rows"], task["weights"], task["positive"], strict=True):
+        if weight.any():
+            (pos if good else neg).append((row, weight))
+    if not pos or not neg:
+        backward(model, task["rows"], task["weights"], task["denominator"])
+        return dict(only_branch="positive" if pos else "wrong")
+    backward(model, *zip(*pos), task["denominator"])
+    gradient = {n: p.grad.detach().to("cpu", copy=True) for n, p in model.named_parameters()}
+    model.zero_grad(set_to_none=True)
+    backward(model, *zip(*neg), task["denominator"])
+    return project_wrong(model, gradient)
 
 
 def update(task, path, dest, fraction, checkpoint_content_id):
@@ -78,7 +116,12 @@ def update(task, path, dest, fraction, checkpoint_content_id):
     start = time.monotonic()
     model.train()
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
-    backward(model, rows, weights, task["denominator"])
+    extra = {}
+    if task["arm"] == "pcgrad":
+        extra["projection"] = projected_backward(model, task, backward)
+        print("projection", extra["projection"], flush=True)
+    else:
+        backward(model, rows, weights, task["denominator"])
     norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=True))
     if not norm > 0:
         raise ValueError("Empty update")
@@ -97,7 +140,8 @@ def update(task, path, dest, fraction, checkpoint_content_id):
                 peak_gib=torch.cuda.max_memory_allocated() / (1 << 30),
                 gpu=torch.cuda.get_device_name(), updated_model=checkpoint_content_id(updated),
                 gradient_sha256=fingerprint(previous) if step == 1 else task["first_grad"],
-                optimizer_source=fingerprint(Path(__file__)), backward_source=fingerprint(Path(backward.__code__.co_filename)))
+                optimizer_source=fingerprint(Path(__file__)), backward_source=fingerprint(Path(backward.__code__.co_filename)),
+                **extra)
 
 
 @torch.inference_mode()
