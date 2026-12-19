@@ -128,7 +128,7 @@ def student(path, model, inputs):
     return dict(scores=scores)
 
 
-def teacher(path, model, inputs):
+def teacher(path, model, inputs, *, memory=0.92):
     import torch
     from vllm import LLM, SamplingParams
 
@@ -150,8 +150,8 @@ def teacher(path, model, inputs):
         max_num_batched_tokens=8192,
         logprobs_mode="raw_logprobs",
         max_logprobs=1,
-        gpu_memory_utilization=0.92,
-        cpu_offload_gb=0 if tp == 2 else 10,
+        gpu_memory_utilization=memory,
+        cpu_offload_gb=0 if tp == 2 or torch.cuda.get_device_properties(0).total_memory * memory >= 76 * 2**30 else 10,
         seed=42,
     )
     cfg = SamplingParams(

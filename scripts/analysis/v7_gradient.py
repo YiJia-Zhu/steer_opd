@@ -74,7 +74,10 @@ def backward(model,rows,advantages,denominator):
         with torch.autocast('cuda',dtype=torch.bfloat16,cache_enabled=False):
             h=model.model(input_ids=x,use_cache=False).last_hidden_state[0,len(p)-1:-1]
             def contribution(hidden,labels,scale):
-                return torch.dot(torch.nn.functional.cross_entropy(model.lm_head(hidden).float(),labels,reduction='none'),scale)
+                logits = model.lm_head(hidden)
+                if model.config.model_type == 'granite':
+                    logits = logits / model.config.logits_scaling
+                return torch.dot(torch.nn.functional.cross_entropy(logits.float(),labels,reduction='none'),scale)
             losses=[torch.utils.checkpoint.checkpoint(contribution,h[j:j+1024],x[0,len(p)+j:len(p)+j+1024],
                     w[j:j+1024],use_reentrant=False) for j in range(0,len(w),1024)]
             loss=sum(losses)/denominator

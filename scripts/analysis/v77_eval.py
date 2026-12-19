@@ -1,0 +1,127 @@
+"""Evaluate an immutable one-step panel or a complete MATH-500 and AIME25 run."""
+import argparse
+from collections import Counter
+
+import numpy as np
+
+from v77_stage import BASE, CACHE, DEST, MODELS, activate_verl, bound, identity, read, save, sha
+from v76_items import reserve_questions
+from steer_opd.training.p0_protocol import graded_correct
+from steer_opd.training.verl_reward import compute_score
+
+TAGS = {"granite": "granite41_3b", "olmo": "olmo3_7b", "deepseek": "r1_distill_15b"}
+
+
+def accepted_ids(k):
+    return {identity(k)} | ({read(DEST / "qwen_remote.json")["content_id"]} if k == "qwen" else set())
+
+
+def summary(rows, kind):
+    stats = dict(n=len(rows), correct=sum(r["correct"] for r in rows),
+                 stops=dict(Counter(r["stop"] for r in rows)), length=float(np.mean([r["length"] for r in rows])),
+                 think_ends=sum(r["think_ends"] > 0 for r in rows), extra_ends=sum(r["think_ends"] > 1 for r in rows))
+    if kind == "eval":
+        for field in ("correct", "strict"):
+            m, a = (sum(r[field] for r in group) for group in (rows[:500], rows[500:]))
+            stats[field + "_suite"] = dict(math=m, aime=a, numerator=6 * m + 25 * a, percent=(6*m + 25*a) / 60)
+    return stats
+
+
+def grade(k, arm, kind):
+    from eval_quick_suite import load_benchmark_rows
+
+    base = BASE / k
+    folder = base / arm
+    target = folder / (kind + "_grades.json")
+    source = folder / (kind + ".json")
+    inputs = read(base / (kind + ".json"))["inputs"]
+    orig = arm == "initial" and kind == "eval" and not source.exists()
+    if orig:
+        root = CACHE.parent / "step_5_eval"
+        loc = root / "v7/initial_qwen3_4b_16k_thinking_off" if k == "qwen" else root / "transfer" / TAGS[k] / "initial"
+        source = loc / "responses.json"
+        assert read(loc / "summary.json")["step"] == 0
+    if target.exists():
+        obj = read(target)
+        assert sha(source) == obj["source"] and sha(base / (kind + ".json")) == obj["inputs"]
+        return obj
+    if orig:
+        raw = read(source)
+        for r, (p, s) in zip(raw, inputs, strict=True):
+            assert r["prompt_token_ids"] == p and r["seed"] == s
+        rows = [dict(y=r["token_ids"], text=r["text"], finish=r["finish_reason"], stop=r["stop_reason"]) for r in raw]
+    else:
+        data = bound(base / (kind + ".json"), source)
+        if arm in ("initial", "initial186"):
+            assert data["model"] in accepted_ids(k)
+        else:
+            step = 1 if kind == "pilot" else 2
+            info = bound(folder / f"step{step}.pt", folder / f"update{step}.json")
+            assert info["step"] == step and info["arm"] == arm and info["updated_model"] == data["model"]
+        rows = data["rows"]
+    if kind == "pilot":
+        qs = [q for q in reserve_questions()[:32] for _ in range(4)]
+    else:
+        qs = load_benchmark_rows(["MATH-500", "AIME2025"])
+    records = []
+    for i, (q, r, (_, seed)) in enumerate(zip(qs, rows, inputs, strict=True)):
+        reason = "repeat" if r["stop"] == "repetition_detected" else r["finish"]
+        text = r["text"]
+        if kind == "pilot":
+            assert seed == 42 + i % 4
+            strict = passed = reason == "stop" and graded_correct(text, str(q["answer"]))
+            name = q["id"]
+        else:
+            assert seed == 42 + q["sample_index"]
+            name = q["question_id"]
+            if orig:
+                assert raw[i]["sample_id"] == q["sample_id"] and raw[i]["question_id"] == name
+                passed = raw[i]["correct"]
+            else:
+                passed = bool(compute_score(q["data_source"], text, q["ground_truth"])["acc"])
+            strict = reason == "stop" and graded_correct(text, q["ground_truth"])
+        records.append(dict(q=name, seed=seed, stop=reason, correct=passed, strict=strict,
+                            length=len(r["y"]), think_ends=text.count("</think>")))
+    stats = summary(records, kind)
+    obj = dict(source=sha(source), inputs=sha(base / (kind + ".json")), stats=stats, rows=records)
+    save(target, obj)
+    return obj
+
+
+def compare(a, b, kind, field="correct"):
+    assert [(r["q"], r["seed"]) for r in a] == [(r["q"], r["seed"]) for r in b]
+    delta = np.array([int(x[field]) - int(y[field]) for x, y in zip(a, b, strict=True)])
+    rng = np.random.default_rng(42)
+    groups = [delta.reshape(32, 4).mean(1)] if kind == "pilot" else [delta[:500], delta[500:].reshape(30, 4).mean(1)]
+    means = [g.mean() for g in groups]
+    boot = np.mean([rng.choice(g, (10000, len(g))).mean(1) for g in groups], axis=0) * 100
+    loo = [100 * (sum(means) - x.mean() + (x.sum() - y) / (len(x)-1)) / len(groups) for x in groups for y in x]
+    paired = np.array([x["stop"] == y["stop"] == "stop" for x, y in zip(a, b)])
+    stats = dict(delta_pp=float(100*np.mean(means)), ci=np.quantile(boot, [.025, .975]).tolist(),
+                 variance=float(boot.var(ddof=1)), min_loo_pp=float(min(loo)), both_stop=int(paired.sum()),
+                 wins=int((delta[paired] > 0).sum()), losses=int((delta[paired] < 0).sum()))
+    if kind == "eval":
+        slots = delta[500:].reshape(30, 4).mean(0)*100
+        stats.update(aime_slots=slots.tolist(), aime_slot_variance=float(slots.var(ddof=1)))
+    return stats
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser()
+    p.add_argument("kind", choices=["pilot", "eval"])
+    p.add_argument("keys", nargs="+", choices=MODELS)
+    p.add_argument("--arms", nargs="+", default=["initial", "vanilla", "grpo", "sensitivity"])
+    args = p.parse_args()
+    activate_verl()
+    for key in args.keys:
+        reports = {}
+        for arm in args.arms:
+            if not (BASE / key / arm / (args.kind + ".json")).is_file() and not (arm == "initial" and args.kind == "eval"):
+                continue
+            out = reports[arm] = grade(key, arm, args.kind)
+            print(key, arm, out["stats"], flush=True)
+            for ref in ["initial", "initial186", "vanilla", "grpo"]:
+                if ref in reports and ref != arm:
+                    vals = {f: compare(out["rows"], reports[ref]["rows"], args.kind, f) for f in ("correct", "strict")}
+                    save(BASE / key / arm / (args.kind + "_vs_" + ref + ".json"), vals)
+                    print("vs", ref, vals["correct"], flush=True)

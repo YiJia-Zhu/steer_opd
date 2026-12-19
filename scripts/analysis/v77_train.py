@@ -1,0 +1,133 @@
+"""FP32 master weights and AdamW state for exactly one or two full-batch updates."""
+from hashlib import sha256
+from pathlib import Path
+import time
+
+import torch
+
+
+def fingerprint(path):
+    h = sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(16 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+@torch.no_grad()
+def advance(param, grad, lr, first=None):
+    """Replay PyTorch non-fused AdamW. Reconstruct moments from clipped g1 at t=2."""
+    if param.dtype != torch.float32 or grad.dtype != param.dtype or param.shape != grad.shape:
+        raise ValueError("FP32 parameter and gradient required")
+    if first is not None and (first.shape != param.shape or first.dtype != param.dtype):
+        raise ValueError("Bad first moment input")
+    b1, b2 = .9, .999
+    t = 1 if first is None else 2
+    for j in range(0, grad.numel(), 1 << 23):
+        sl = slice(j, j + (1 << 23))
+        p = param.view(-1)[sl]
+        g = grad.view(-1)[sl].to(p.device)
+        m, v = torch.zeros_like(g), torch.zeros_like(g)
+        if first is not None:
+            prev = first.view(-1)[sl].to(p.device)
+            m.lerp_(prev, 1 - b1)
+            v.addcmul_(prev, prev, value=1 - b2)
+        m.lerp_(g, 1 - b1)
+        v.mul_(b2).addcmul_(g, g, value=1 - b2)
+        p.mul_(1 - lr * .01)
+        p.addcdiv_(m, v.sqrt().div_((1 - b2 ** t) ** .5).add_(1e-8), value=-lr / (1 - b1 ** t))
+
+
+def update(task, path, dest, fraction, checkpoint_content_id):
+    from transformers import AutoModelForCausalLM
+    from actor_linear_backward import configure_actor_rope
+    from v7_gradient import backward
+
+    step, lr, rows, weights = task["step"], task["lr"], task["rows"], task["weights"]
+    assert step in (1, 2) and len(rows) == len(weights) == 128 and task["denominator"] > 0
+    assert all(w.shape == (len(r["token_ids"]),) and torch.isfinite(w).all() for r, w in zip(rows, weights))
+    assert checkpoint_content_id(path) in task["originals"] and torch.cuda.device_count() == 1
+    torch.manual_seed(42)
+    torch.cuda.set_per_process_memory_fraction(fraction)
+    torch.backends.cuda.matmul.allow_tf32 = False
+    model = AutoModelForCausalLM.from_pretrained(
+        path, dtype=torch.float32, device_map="cuda:0", local_files_only=True,
+        attn_implementation="flash_attention_2")
+    configure_actor_rope(model)
+    previous = dest / "gradient1.pt"
+    cached = None
+    if step == 2:
+        assert fingerprint(previous) == task["first_grad"]
+        assert checkpoint_content_id(dest / "model1") == task["parent"]
+        cached = torch.load(previous, map_location="cpu", weights_only=True, mmap=True)
+        assert set(cached) == set(dict(model.named_parameters()))
+        from safetensors import safe_open
+        import json
+        directory = dest / "model1"
+        index = directory / "model.safetensors.index.json"
+        shards = json.loads(index.read_text())["weight_map"] if index.exists() else {}
+        for name, p in model.named_parameters():
+            advance(p, cached[name], lr)
+            # Verify the entire reconstructed master against the actor that sampled
+            # batch 2. Only the original FP32 weights and clipped gradient are stored.
+            with safe_open(directory / shards.get(name, "model.safetensors"), framework="pt") as f:
+                actual = p.detach().to(dtype=torch.bfloat16, device="cpu")
+                if not torch.equal(actual, f.get_tensor(name)):
+                    raise ValueError(f"Reconstructed actor differs at {name}")
+    print("backward", step, task["arm"], sum(len(w) for w in weights if w.any()), flush=True)
+    start = time.monotonic()
+    model.train()
+    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+    backward(model, rows, weights, task["denominator"])
+    norm = float(torch.nn.utils.clip_grad_norm_(model.parameters(), 1.0, error_if_nonfinite=True))
+    if not norm > 0:
+        raise ValueError("Empty update")
+    print("norm", norm, "elapsed", time.monotonic() - start, flush=True)
+    if step == 1:
+        tmp = previous.with_suffix(".part")
+        torch.save({n: p.grad.detach().cpu() for n, p in model.named_parameters()}, tmp)
+        tmp.replace(previous)
+    for name, p in model.named_parameters():
+        advance(p, p.grad, lr, cached[name] if cached is not None else None)
+        p.grad = None
+    model.gradient_checkpointing_disable()
+    updated = dest / f"model{step}"
+    model.eval().bfloat16().save_pretrained(updated)
+    return dict(step=step, arm=task["arm"], lr=lr, denominator=task["denominator"], norm=norm,
+                peak_gib=torch.cuda.max_memory_allocated() / (1 << 30),
+                gpu=torch.cuda.get_device_name(), updated_model=checkpoint_content_id(updated),
+                gradient_sha256=fingerprint(previous) if step == 1 else task["first_grad"],
+                optimizer_source=fingerprint(Path(__file__)), backward_source=fingerprint(Path(backward.__code__.co_filename)))
+
+
+@torch.inference_mode()
+def score(task, path, fraction):
+    from transformers import AutoModelForCausalLM
+    from actor_linear_backward import configure_actor_rope
+
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.cuda.set_per_process_memory_fraction(fraction)
+    model = AutoModelForCausalLM.from_pretrained(
+        path, dtype=torch.bfloat16, device_map="cuda:0", local_files_only=True,
+        attn_implementation="flash_attention_2").eval()
+    configure_actor_rope(model)
+    scale = getattr(model.config, "logits_scaling", 1.)
+    scores = {}
+    for i, row in task["inputs"].items():
+        scores[i] = {}
+        for key in ("p", "ref"):
+            p, y = row[key], row["y"]
+            if not p:
+                continue
+            if len(p) + len(y) > model.config.max_position_embeddings:
+                raise ValueError("Context overflow")
+            x = torch.tensor([p + y], device="cuda")
+            h = model.model(input_ids=x, use_cache=False).last_hidden_state[0, len(p) - 1:-1]
+            logp = torch.cat([-torch.nn.functional.cross_entropy(
+                (model.lm_head(v) / scale).float(), t, reduction="none")
+                for v, t in zip(h.split(512), x[0, len(p):].split(512), strict=True)])
+            assert len(logp) == len(y) and torch.isfinite(logp).all()
+            scores[i][key] = logp.tolist()
+        if len(scores) % 8 == 0:
+            print("scored", len(scores), flush=True)
+    return dict(scores=scores, peak_gib=torch.cuda.max_memory_allocated() / (1 << 30))

@@ -1,0 +1,250 @@
+"""Prepare immutable V7.7 batches locally. No reference or grade enters generation."""
+from collections import Counter
+from hashlib import sha256
+import argparse
+import sys
+
+import torch
+
+from v77_natural import ROOT, TRAIN, CACHE, ARCHIVE, DEST, MODELS, tokenizer, read, save, result
+
+sys.path.insert(0, str(ROOT / "runtime/training"))
+sys.path.insert(0, str(ROOT / "scripts"))
+from steer_opd.checkpoint_identity import checkpoint_content_id
+from steer_opd.compass_alignment import ByteLevelCodec
+from steer_opd.math_data import prompt_ids
+from steer_opd.training.verl_entry import activate_verl
+
+BASE = CACHE / "v77"
+TEACHER = "Qwen3.5-35B-A3B"
+
+
+def sha(path):
+    return sha256(path.read_bytes()).hexdigest()
+
+
+def bound(task, answer, model=None):
+    data = read(answer)
+    if data["binding"] != sha(task) or (model is not None and data["model"] != model):
+        raise ValueError(f"Wrong inputs or model at {answer}")
+    return data
+
+
+def identity(k):
+    return checkpoint_content_id(ROOT / "assets/models" / MODELS[k])
+
+
+def prompts(k):
+    from v76_items import reserve_questions
+    from eval_quick_suite import load_benchmark_rows, render_prompt
+
+    tok = tokenizer(MODELS[k])
+    for kind, qs in [("pilot", reserve_questions()[:32]), ("second", read(TRAIN)[32:64])]:
+        samples = [[list(prompt_ids(tok, r["question"], False)), s] for r in qs for s in range(42, 46)]
+        save(BASE / k / (kind + ".json"), dict(mode="generate", inputs=samples))
+    rows = load_benchmark_rows(["MATH-500", "AIME2025"])
+    samples = [[tok.encode(render_prompt(tok, r), add_special_tokens=False), 42 + r["sample_index"]] for r in rows]
+    assert len(samples) == 620
+    save(BASE / k / "eval.json", dict(mode="generate", inputs=samples))
+
+
+def first_batch(k):
+    from v7_batch import gather
+
+    rr = read(DEST / f"{k}_text.json")
+    if k in ARCHIVE:
+        orig = gather(ARCHIVE[k])
+        assert all(r["y"] == s["token_ids"] for r, s in zip(rr, orig, strict=True))
+    else:
+        src = result(k + "_rollout")
+        if k == "deepseek" and src["job"] == "1956":
+            # This first rollout predates fingerprinting. Its log specifies the
+            # original directory, verified independently in the next scoring job.
+            assert src["binding"] == "4c79bee3dbe8f2f9e050dbc1bad0924cf8938270149bd22530576f86d82243d9"
+            assert result("deepseek_student")["model"] == identity(k)
+        else:
+            assert src["model"] == identity(k)
+        assert all(r["y"] == s["y"] and s["seed"] == i % 4 + 42 and r["q"] == i // 4
+                   for i, (r, s) in enumerate(zip(rr, src["rows"], strict=True)))
+    return rr
+
+
+def rows_for(k, tok, arm=None):
+    from dynamic_sv import grade_inbatch_student_rollouts
+
+    step = 2 if arm else 1
+    folder = BASE / k / arm if arm else BASE / k
+    qs = read(TRAIN)[32 * (step - 1):32 * step]
+    if arm:
+        meta = bound(folder / "step1.pt", folder / "update1.json")
+        samples = bound(BASE / k / "second.json", folder / "second.json", meta["updated_model"])["rows"]
+        rr = [dict(q=i // 4, y=r["y"], normal=r["finish"] == "stop" and r["stop"] != "repetition_detected")
+              for i, r in enumerate(samples)]
+    else:
+        rr = first_batch(k)
+    assert len(rr) == 128 and Counter(x["q"] for x in rr) == {i: 4 for i in range(32)}
+    rows = []
+    for i, r in enumerate(rr):
+        q = qs[r["q"]]
+        p = list(prompt_ids(tok, q["question"], False))
+        row = dict(token_ids=r["y"], prompt_token_ids=p, question_id=q["id"], question=q["question"])
+        if r["normal"]:
+            row["sampled_stop_id"] = r["y"][-1]
+        rows.append(row)
+    gold = {q["id"]: str(q["answer"]) for q in qs}
+    stats = grade_inbatch_student_rollouts(rows, tok, ByteLevelCodec(tok).eos, gold, classify_wrong=True)
+    if not arm:
+        assert all(s["ok"] == r["sv_student_positive"] and s["normal"] == r["sv_student_normal_eos"]
+                   for s, r in zip(rr, rows, strict=True))
+        if k not in ARCHIVE:
+            initial = read(DEST / f"{k}_rollout.json")["inputs"]
+            assert initial == [r["prompt_token_ids"] for r in rows[::4]]
+    else:
+        assert [[r["prompt_token_ids"], 42 + i % 4] for i, r in enumerate(rows)] == read(BASE / k / "second.json")["inputs"]
+    print(k, step, stats, flush=True)
+    save(folder / f"grades{step}.json", dict(stats=stats, flags=[
+        [r["question_id"], r["sv_student_positive"], r["sv_student_negative"]] for r in rows]))
+    return rows, gold
+
+
+def rewards(rows, *, positive_only=False):
+    sizes = Counter(r["question_id"] for r in rows)
+    wins = Counter(r["question_id"] for r in rows if r["sv_student_positive"])
+    if set(sizes.values()) != {4}:
+        raise ValueError("Expected four samples per training question")
+    adv = []
+    for r in rows:
+        good, bad = r["sv_student_positive"], r["sv_student_negative"]
+        if good and bad:
+            raise ValueError("Conflicting outcome")
+        value = 2 * (int(good) - wins[r["question_id"]] / 4) if good or (bad and not positive_only) else 0.
+        adv.append(torch.full((len(r["token_ids"]),), value))
+    return adv, max(40000, sum(w.numel() for w in adv if w.any()))
+
+
+def fuse(method, a, b):
+    if method == "sensitivity":
+        return -torch.expm1(-b.abs()) * a
+    if method == "reverse":
+        return a - b
+    if method == "opsd":
+        return b
+    raise ValueError(method)
+
+
+def packet(k, rows, arm, adv, denom, step=1, lr=1e-5):
+    folder = BASE / k / arm
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / f"step{step}.pt"
+    compact = [{key: r[key] for key in ("prompt_token_ids", "token_ids")} for r in rows]
+    assert len(adv) == len(rows) == 128 and denom > 0
+    assert all(w.shape == (len(r["token_ids"]),) and torch.isfinite(w).all() for w, r in zip(adv, rows))
+    original = [identity(k)]
+    if k == "qwen":
+        original.append(read(DEST / "qwen_remote.json")["content_id"])
+    obj = dict(mode="update", arm=arm, step=step, originals=original, rows=compact, weights=adv,
+               denominator=denom, lr=lr, grades=sha((folder if step == 2 else folder.parent) / f"grades{step}.json"))
+    if step == 2:
+        prev = bound(folder / "step1.pt", folder / "update1.json")
+        assert prev["arm"] == arm and prev["lr"] == lr
+        obj.update(parent=prev["updated_model"], first_grad=prev["gradient_sha256"])
+    if path.exists():
+        old = torch.load(path, map_location="cpu", weights_only=True)
+        assert all(torch.equal(x, y) for x, y in zip(old.pop("weights"), adv, strict=True))
+        assert old == {key: val for key, val in obj.items() if key != "weights"}
+    else:
+        from steer_opd.resumable_core import atomic_torch
+        atomic_torch(path, obj)
+    print(k, arm, step, denom, sum(w.numel() for w in adv if w.any()), sha(path)[:12], flush=True)
+
+
+def prepare_geometry(k, arm="sensitivity"):
+    """Keep the independent positive-only backward on the same batch denominator."""
+    from steer_opd.resumable_core import atomic_torch
+    folder = BASE / k
+    source = folder / arm / "step1.pt"
+    pos = torch.load(folder / "signals.pt", weights_only=True, map_location="cpu")["pos"]
+    atomic_torch(source.with_name("positive.pt"), dict(binding=sha(source), weights=pos))
+
+
+def archived(k, rows):
+    path = CACHE / ("v76_checks/controls/inputs.pt" if k == "qwen" else "transfer/granite/inputs.pt")
+    data = torch.load(path, map_location="cpu", weights_only=True)
+    assert all(r["token_ids"] == o["token_ids"] and r["prompt_token_ids"] == o["prompt_token_ids"]
+               for r, o in zip(rows, data["rows"], strict=True))
+    if k == "qwen":
+        scores = data["inputs"]
+        a = scores["external"]
+        b = [2 * avg - x for avg, x in zip(scores["average"], a)]
+        vanilla = scores["vanilla"], data["denominators"]["vanilla"]
+        pos, n = scores["positive"], data["denominators"]["positive"]
+    else:
+        scores = data["routed"]
+        vanilla = scores["vanilla"]
+        pos, n = scores["positive"]
+        a = [w - p for w, p in zip(scores["external"][0], pos)]
+        b = [w - v for w, v in zip(scores["external"][0], scores["reverse"][0])]
+    assert n > 40000 and all(torch.equal(w, p) for w, p in zip(rewards(rows, positive_only=True)[0], pos))
+    assert all(r["sv_student_negative"] or not (x.any() or y.any()) for r, x, y in zip(rows, a, b))
+    packet(k, rows, "vanilla", *vanilla)
+    for arm in ("sensitivity", "reverse"):
+        packet(k, rows, arm, [p + fuse(arm, x, y) for p, x, y in zip(pos, a, b)], n)
+    torch.save(dict(a=a, b=b, pos=pos, n=n, source=sha(path)), BASE / k / "signals.pt")
+    prepare_geometry(k)
+
+
+def scoring(k, rows, tok, gold, arm=None):
+    from steer_opd.training.losses import training_alignment
+    from v7 import build_solution_inputs, solution_manifest, load_solutions
+
+    target = BASE / k / arm if arm else BASE / k
+    student, teacher = ByteLevelCodec(tok), ByteLevelCodec(tokenizer(TEACHER))
+    refs, t, s = {}, {}, {}
+    if arm != "vanilla":
+        meta = solution_manifest("data/opd/dapo_tpass_splits_manifest_v1.json")
+        plan = dict(solution_cache=meta, input_data_dir=meta["output_dir"],
+                    assets=dict(model_content_ids=dict(teacher=meta["teacher_model_content_id"])),
+                    settings=dict(train_batch_size=32, total_steps=1))
+        tasks, info = build_solution_inputs(rows, tok, gold, load_solutions(plan, gold), 4, rule="solution_reverse")
+        print("references", info, flush=True)
+        assert not info["skipped"]
+        refs = {i: p for i, p, y in tasks}
+    for i, r in enumerate(rows):
+        if arm and arm != "vanilla" and not r["sv_student_negative"]:
+            continue
+        y = r["token_ids"]
+        plan = training_alignment(y, student, teacher, sampled_stop_id=r.get("sampled_stop_id"))
+        p = list(prompt_ids(teacher.tokenizer, r["question"], False))
+        ids = plan["native_response_ids"]["teacher"]
+        assert ids and len(p) + len(ids) + 1 <= 49152
+        t[str(i)] = dict(p=p, y=ids)
+        s[str(i)] = dict(p=r["prompt_token_ids"], y=y, ref=refs.get(i))
+    save(target / "student.json", dict(mode="score", inputs=s))
+    save(target / "teacher.json", dict(mode="teacher", inputs=t))
+    print("score rows", len(s), "teacher tokens", sum(len(v["y"]) for v in t.values()), flush=True)
+
+
+def prepare(k, arm=None):
+    activate_verl()
+    tok = tokenizer(MODELS[k])
+    if not arm:
+        prompts(k)
+    rows, gold = rows_for(k, tok, arm)
+    if arm in (None, "grpo"):
+        packet(k, rows, "grpo", *rewards(rows), step=2 if arm else 1)
+    if arm == "grpo":
+        return
+    if not arm and k in ARCHIVE:
+        archived(k, rows)
+    else:
+        scoring(k, rows, tok, gold, arm)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("keys", nargs="+", choices=MODELS)
+    parser.add_argument("--arm")
+    args = parser.parse_args()
+    torch.set_num_threads(2)
+    for key in args.keys:
+        prepare(key, args.arm)
