@@ -5,8 +5,8 @@ from collections import Counter
 import torch
 
 from v77_stage import (ALL_ROWS, BASE, MODELS, TEACHER, DEST, ByteLevelCodec, activate_verl, add_negative, bound,
-                       filter_only, fuse,
-                       identity, packet, prepare_geometry, read, rewards, rows_for, save, sha, tokenizer)
+                       filter_only, fuse, identity, packet, positive_credit, prepare_geometry, read, rewards,
+                       rows_for, save, sha, tokenizer)
 from dynamic_sv import repetitive_suffix_keep_length
 from steer_opd.math_data import prompt_ids
 from steer_opd.training.losses import _span_means, distillation_loss, training_alignment
@@ -29,10 +29,13 @@ def materialize(k, arm=None):
     student_rows = read(folder / "student.json")["inputs"]
     teacher_rows = read(folder / "teacher.json")["inputs"]
     expected = {str(i) for i, r in enumerate(rows) if arm in ALL_ROWS or r["sv_student_negative"]}
+    if arm == "credit":
+        reward, reward_denom = rewards(rows)
+        expected = {str(i) for i, g in enumerate(reward) if g[0] > 0}
     assert set(ss) == set(tt) == set(student_rows) == set(teacher_rows) == expected
     pos, _ = rewards(rows, positive_only=True)
     n, n_vanilla = sum(w.numel() for w in pos if w.any()), 0
-    a, b, vanilla = [], [], []
+    a, b, vanilla, masks = [], [], [], []
     for i, r in enumerate(rows):
         j = str(i)
         y = r["token_ids"]
@@ -49,7 +52,8 @@ def materialize(k, arm=None):
         keep = repetitive_suffix_keep_length(y, student.eos, sampled_stop_id=r.get("sampled_stop_id"))
         s = torch.tensor(ss[j]["p"])
         response = torch.arange(len(y)) < keep
-        if not (torch.tensor(plan["alignment_mask"]) & response).any():
+        masks.append(torch.tensor(plan["alignment_mask"]) & response)
+        if not masks[-1].any():
             vanilla.append(empty)
             a.append(empty)
             b.append(empty)
@@ -57,7 +61,7 @@ def materialize(k, arm=None):
         scored = distillation_loss(plan, s, torch.tensor(tt[j]), response_mask=response)
         vanilla.append(scored.advantages)
         n_vanilla += scored.valid_tokens
-        if r["sv_student_negative"] and arm != "vanilla":
+        if r["sv_student_negative"] and arm not in ("vanilla", "topd"):
             assert student_rows[j]["ref"] and len(ss[j]["ref"]) == len(y)
             ref = torch.tensor(ss[j]["ref"])
             delta = (_span_means(plan, ref, "student", empty.clone())
@@ -68,6 +72,15 @@ def materialize(k, arm=None):
         else:
             a.append(empty)
             b.append(empty)
+    if arm == "topd":
+        from v77_topd import topd
+        assert len(masks) == len(rows) and sum(int(m.sum()) for m in masks) == n_vanilla
+        weights = topd(vanilla, masks, [r["question_id"] for r in rows])
+        packet(k, rows, arm, weights, n_vanilla, step=step)
+        return
+    if arm == "credit":
+        packet(k, rows, arm, positive_credit(reward, vanilla), reward_denom, step=step)
+        return
     if arm in (None, "vanilla"):
         packet(k, rows, "vanilla", vanilla, n_vanilla, step=step)
     if arm != "vanilla":

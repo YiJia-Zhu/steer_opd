@@ -1,0 +1,143 @@
+"""TOP-D reward/return controls for the two-update V7.7 experiment.
+
+Xie et al., arXiv:2607.04751v2, Eqs. 5 and 8. With one full-batch
+update per rollout the initial importance ratio is one. No reuse or
+extra optimization steps are attributed to this control. Cross-tokenizer
+inputs are aligned span scores, not normalized vocabulary probabilities.
+"""
+import argparse
+import math
+from collections import defaultdict
+
+import torch
+
+from v77_stage import (BASE, DEST, MODELS, ROOT, TEACHER, ByteLevelCodec, activate_verl,
+                       packet, read, save, sha, tokenizer)
+
+
+@torch.no_grad()
+def proximal(x, alpha=.1):
+    if not 0. < alpha <= 1.:
+        raise ValueError("TOP-D interpolation must be in (0, 1]")
+    if alpha == 1.:
+        return x.detach()
+    return torch.logaddexp(x + math.log(alpha), torch.full_like(x, math.log1p(-alpha)))
+
+
+@torch.no_grad()
+def topd(scores, masks, prompts, alpha=.1):
+    """Compact each valid sequence first, including valid zero log ratios."""
+    groups = defaultdict(list)
+    returns, out = [], []
+    for i, (x, m, prompt) in enumerate(zip(scores, masks, prompts, strict=True)):
+        if x.ndim != 1 or x.shape != m.shape or m.dtype != torch.bool or not torch.isfinite(x[m]).all():
+            raise ValueError("Invalid TOP-D scores or mask")
+        reward = proximal(x[m], alpha)
+        ret = reward.clone()
+        if reward.numel() > 1:
+            sums = reward[1:].flip(0).cumsum(0).flip(0)
+            ret[:-1] += sums / torch.arange(sums.numel(), 0, -1, device=x.device)
+        returns.append(ret)
+        out.append(torch.zeros_like(x))
+        groups[prompt].append(i)
+    for indices in groups.values():
+        flat = torch.cat([returns[i] for i in indices])
+        if not flat.numel():
+            continue
+        mean, std = flat.mean(), flat.std(unbiased=False)
+        for i in indices:
+            out[i][masks[i]] = (returns[i] - mean) / (std + 1e-6)
+    return out
+
+
+def first_masks(k, rows):
+    from dynamic_sv import repetitive_suffix_keep_length
+    from steer_opd.training.losses import training_alignment
+
+    student = ByteLevelCodec(tokenizer(MODELS[k]))
+    teacher = ByteLevelCodec(tokenizer(TEACHER))
+    masks = []
+    for row, orig in zip(rows, read(DEST / f"{k}_text.json"), strict=True):
+        y = row["token_ids"]
+        assert y == orig["y"]
+        stop = y[-1] if orig["normal"] else None
+        plan = training_alignment(y, student, teacher, sampled_stop_id=stop)
+        keep = repetitive_suffix_keep_length(y, student.eos, sampled_stop_id=stop)
+        masks.append(torch.tensor(plan["alignment_mask"]) & (torch.arange(len(y)) < keep))
+    return masks
+
+
+def diagnose(k, write_packet=False):
+    folder = BASE / k
+    source = folder / "vanilla/step1.pt"
+    v = torch.load(source, weights_only=True, map_location="cpu")
+    assert v["grades"] == sha(folder / "grades1.json") and v["arm"] == "vanilla" and v["step"] == 1
+    flags = read(folder / "grades1.json")["flags"]
+    masks = first_masks(k, v["rows"])
+    assert sum(int(m.sum()) for m in masks) == v["denominator"]
+    assert all(not x[~m].any() for x, m in zip(v["weights"], masks, strict=True))
+    scores = topd(v["weights"], masks, [q for q, _, _ in flags])
+    if write_packet:
+        packet(k, v["rows"], "topd", scores, v["denominator"], lr=v["lr"])
+    s = torch.load(folder / "signals.pt", weights_only=True, map_location="cpu")
+    valid = torch.cat(masks)
+    wrong, abnormal = [torch.cat([torch.full_like(m, flag) for m, flag in zip(masks, branch, strict=True)])[valid]
+                       for branch in ([bad for _, _, bad in flags], [not (ok or bad) for _, ok, bad in flags])]
+    x, z = [torch.cat(arr)[valid].double() for arr in (v["weights"], scores)]
+    a, b = [torch.cat(s[role])[valid][wrong].double() for role in ("a", "b")]
+    assert torch.equal(x[wrong], a)
+    r = a - b
+    assert int(wrong.sum()) == s["n"] - sum(p.numel() for p in s["pos"] if p.any())
+    def summary(y, base):
+        mass = y.square().sum()
+        return dict(norm_ratio=float(y.norm() / base.norm()), cosine=float(torch.cosine_similarity(y, base, 0)),
+                    negative_tail_share=float(y[base < -2].square().sum() / mass),
+                    positive_share=float(y[y > 0].square().sum() / mass), flips=int((base*y < 0).sum()),
+                    min=float(y.min()), max=float(y.max()))
+    out = dict(source=sha(source), signals=sha(folder / "signals.pt"), valid=int(valid.sum()),
+               wrong=int(wrong.sum()), abnormal=int(abnormal.sum()), raw=summary(x, x),
+               immediate=summary(proximal(x), x), normalized=summary(z, x),
+               abnormal_mass=[float(y[abnormal].square().sum() / y.square().sum()) for y in (x, z)],
+               reverse=summary(r, r), proximal_reverse=summary(proximal(r), r),
+               difference=summary(proximal(a) - proximal(b), r))
+    save(folder / "topd_audit.json", out)
+    print(k, out, flush=True)
+
+
+def natural_forks():
+    """Compare local actions at equal slope at zero. No future for a single fork."""
+    src = ROOT / "scripts/analysis/figures/motivation_DAPO/fig_v77_natural_forks.json"
+    data = read(src)
+    assert data["logp_order"] == ["plain", "same", "shuffled", "teacher"]
+    rows = [r for r in data["records"] if r["aligned"]]
+    plain, same, shuffled, teacher = torch.tensor(
+        [[p["logp"] for p in r["arms"]] for r in rows], dtype=torch.float64).unbind(dim=-1)
+    a, b, u = teacher - plain, same - plain, shuffled - plain
+    error = torch.tensor([r["label"] == "error" for r in rows])
+    style = torch.tensor([r["label"] == "style" for r in rows])
+    assert (error ^ style).all()
+    result = dict(source=sha(src), math=int(error.sum()), style=int(style.sum()), methods={})
+    for name, signal in {
+        "a": a, "reverse": a-b, "shuffled": a-u,
+        "external_proximal": proximal(a)/.1, "proximal_reverse": proximal(a-b)/.1,
+        "difference": (proximal(a)-proximal(b))/.1,
+        "difference_shuffled": (proximal(a)-proximal(u))/.1,
+    }.items():
+        d = signal[:, 1] - signal[:, 0]
+        result["methods"][name] = dict(correct=int((d[error] > 1e-5).sum()),
+                                       ties=int((d[error].abs() <= 1e-5).sum()),
+                                       math_abs=float(d[error].abs().mean()),
+                                       style_abs=float(d[style].abs().mean()))
+    return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("keys", nargs="+", choices=MODELS)
+    parser.add_argument("--prepare", action="store_true")
+    args = parser.parse_args()
+    torch.set_num_threads(2)
+    activate_verl()
+    save(BASE / "topd_forks.json", natural_forks())
+    for key in args.keys:
+        diagnose(key, args.prepare)

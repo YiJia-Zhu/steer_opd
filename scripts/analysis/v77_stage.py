@@ -2,6 +2,7 @@
 from collections import Counter
 from hashlib import sha256
 import argparse
+import math
 import sys
 
 import torch
@@ -17,7 +18,7 @@ from steer_opd.training.verl_entry import activate_verl
 
 BASE = CACHE / "v77"
 TEACHER = "Qwen3.5-35B-A3B"
-ALL_ROWS = (None, "vanilla", "filtered")
+ALL_ROWS = (None, "vanilla", "filtered", "topd")
 
 
 def sha(path):
@@ -171,6 +172,32 @@ def add_negative(adv, grpo):
     return [w + g.clamp_max(0.) for w, g in zip(adv, grpo, strict=True)]
 
 
+def positive_credit(grpo, external):
+    """Distilled RL-style geometric weights on positive trajectories only.
+
+    Keep this experiment's outcome scale, valid trajectories and GRPO denominator.
+    A missing external action has zero log ratio before geometric centering.
+    """
+    result = []
+    for g, a in zip(grpo, external, strict=True):
+        if g.shape != a.shape or not g.numel() or not torch.all(g == g[0]):
+            raise ValueError("Expected aligned scores and a constant response reward")
+        if g[0] > 0:
+            clipped = a.clamp(-math.log(3.), math.log(3.))
+            result.append(g * (clipped - clipped.mean()).exp())
+        else:
+            result.append(g)
+    return result
+
+
+def prepare_credit(k):
+    folder = BASE / k
+    v, g = [torch.load(folder / a / "step1.pt", map_location="cpu", weights_only=True)
+            for a in ["vanilla", "grpo"]]
+    assert v["rows"] == g["rows"] and v["grades"] == g["grades"] == sha(folder / "grades1.json")
+    packet(k, g["rows"], "credit", positive_credit(g["weights"], v["weights"]), g["denominator"], lr=g["lr"])
+
+
 def prepare_additive(k):
     folder = BASE / k
     r, g = [torch.load(folder / a / "step1.pt", map_location="cpu", weights_only=True)
@@ -268,7 +295,7 @@ def scoring(k, rows, tok, gold, arm=None):
     target = BASE / k / arm if arm else BASE / k
     student, teacher = ByteLevelCodec(tok), ByteLevelCodec(tokenizer(TEACHER))
     refs, t, s = {}, {}, {}
-    if arm != "vanilla":
+    if arm not in ("vanilla", "credit", "topd"):
         meta = solution_manifest("data/opd/dapo_tpass_splits_manifest_v1.json")
         plan = dict(solution_cache=meta, input_data_dir=meta["output_dir"],
                     assets=dict(model_content_ids=dict(teacher=meta["teacher_model_content_id"])),
@@ -277,8 +304,13 @@ def scoring(k, rows, tok, gold, arm=None):
         print("references", info, flush=True)
         assert not info["skipped"]
         refs = {i: p for i, p, y in tasks}
+    if arm == "credit":
+        reward, _ = rewards(rows)
     for i, r in enumerate(rows):
-        if arm not in ALL_ROWS and not r["sv_student_negative"]:
+        if arm == "credit":
+            if not reward[i][0] > 0:
+                continue
+        elif arm not in ALL_ROWS and not r["sv_student_negative"]:
             continue
         y = r["token_ids"]
         plan = training_alignment(y, student, teacher, sampled_stop_id=r.get("sampled_stop_id"))
@@ -317,13 +349,16 @@ if __name__ == "__main__":
     initial.add_argument("--project-first", action="store_true")
     initial.add_argument("--add-first", action="store_true")
     initial.add_argument("--self-only-first", action="store_true")
+    initial.add_argument("--credit-first", action="store_true")
     args = parser.parse_args()
     torch.set_num_threads(2)
     for key in args.keys:
-        if args.filter_first or args.project_first or args.add_first or args.self_only_first:
+        if args.filter_first or args.project_first or args.add_first or args.self_only_first or args.credit_first:
             if args.arm:
                 parser.error("First-batch options cannot take --arm")
-            if args.self_only_first:
+            if args.credit_first:
+                prepare_credit(key)
+            elif args.self_only_first:
                 prepare_self_only(key)
             elif args.add_first:
                 prepare_additive(key)

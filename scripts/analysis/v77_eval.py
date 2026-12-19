@@ -90,7 +90,7 @@ def grade(k, arm, kind):
         rows = [dict(y=r["token_ids"], text=r["text"], finish=r["finish_reason"], stop=r["stop_reason"]) for r in raw]
     else:
         data = bound(base / (kind + ".json"), source)
-        if arm in ("initial", "initial186"):
+        if arm in ("initial", "initial186", "initial_local"):
             assert data["model"] in accepted_ids(k)
         else:
             step = 1 if kind == "pilot" else 2

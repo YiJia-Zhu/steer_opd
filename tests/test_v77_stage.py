@@ -176,3 +176,47 @@ def test_additive_only_changes_the_mixed_wrong_samples():
     observed = torch.tensor([.5, 3., -3., 0., 1.5])
     reward = torch.tensor([.5, -1.5, -1.5, 0., 0.])
     assert torch.equal(add_negative([observed], [reward])[0], torch.tensor([.5, 1.5, -4.5, 0., 1.5]))
+
+
+def test_only_positive_credit_is_geometrically_normalized():
+    from v77_stage import positive_credit
+
+    rewards = [torch.full((3,), a) for a in (1.5, -.5, 0.)]
+    external = [torch.tensor([-20., -.6, 2.])] * 3
+    positive, negative, zero = positive_credit(rewards, external)
+    assert positive.prod().item() == pytest.approx(1.5**3)
+    assert (positive[2] / positive[0]).item() == pytest.approx(9.)
+    assert torch.equal(negative, rewards[1]) and not zero.any()
+    with pytest.raises(ValueError):
+        positive_credit([torch.tensor([0., 1., 2.])], external[:1])
+
+
+def test_topd_proximal_is_probability_interpolation():
+    from v77_topd import proximal
+
+    x = torch.tensor([-1000., -1., 0., 1., 1000.], dtype=torch.float64, requires_grad=True)
+    y = proximal(x)
+    assert not y.requires_grad and y.isfinite().all()
+    assert y[0] == pytest.approx(np.log(.9))
+    assert y[4] == pytest.approx(1000. + np.log(.1))
+    torch.testing.assert_close(y[1:-1].exp(), .9 + .1*x[1:-1].exp())
+    torch.testing.assert_close(proximal(x, 1.), x.detach())
+    for bad in [0., -1., 1.01]:
+        with pytest.raises(ValueError):
+            proximal(x, bad)
+
+
+def test_topd_future_excludes_self_and_normalizes_by_question():
+    from v77_topd import topd
+
+    scores = [torch.tensor(a, dtype=torch.float64) for a in [[0., np.nan, 3., 1.], [2.], [4., 6.], [1.]]]
+    masks = [torch.isfinite(x) for x in scores]
+    masks[-1][0] = False
+    out = topd(scores, masks, ["a", "b", "a", "c"], alpha=1.)
+    # Valid sequences [0, 3, 1] and [4, 6] share one question.
+    expected = torch.tensor([2., 4., 1., 10., 6.], dtype=torch.float64)
+    expected = (expected - expected.mean()) / (expected.std(unbiased=False) + 1e-6)
+    torch.testing.assert_close(torch.cat([out[0][masks[0]], out[2]]), expected)
+    assert out[0][1] == 0. and not out[1].any() and not out[-1].any()
+    with pytest.raises(ValueError):
+        topd(scores, masks[1:], ["a", "b", "a"])
