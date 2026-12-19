@@ -1,6 +1,8 @@
 """Evaluate an immutable one-step panel or a complete MATH-500 and AIME25 run."""
 import argparse
 from collections import Counter
+from contextlib import redirect_stdout
+from io import StringIO
 
 import numpy as np
 
@@ -10,6 +12,45 @@ from steer_opd.training.p0_protocol import graded_correct
 from steer_opd.training.verl_reward import compute_score
 
 TAGS = {"granite": "granite41_3b", "olmo": "olmo3_7b", "deepseek": "r1_distill_15b"}
+
+
+def verified_answer(q, text):
+    # The pinned VERL wrapper prints worker errors and returns zero. Refuse
+    # to cache these failures as student errors. Keep its official timeout rule.
+    output = StringIO()
+    with redirect_stdout(output):
+        value = compute_score(q["data_source"], text, q["ground_truth"])["acc"]
+    if "Error in math_verify compute_score" in output.getvalue() or value not in (0, 1):
+        raise RuntimeError(f"Cannot verify {q['sample_id']}: {output.getvalue()[:250]}")
+    return bool(value)
+
+
+def initial_source(k):
+    root = CACHE.parent / "step_5_eval"
+    loc = root / "v7/initial_qwen3_4b_16k_thinking_off" if k == "qwen" else root / "transfer" / TAGS[k] / "initial"
+    if read(loc / "summary.json")["step"] != 0:
+        raise ValueError("Expected original student")
+    return loc / "responses.json"
+
+
+def regrade_initial(k):
+    from eval_quick_suite import load_benchmark_rows
+
+    source = initial_source(k)
+    questions = load_benchmark_rows(["MATH-500", "AIME2025"])
+    original = grade(k, "initial", "eval")
+    if original["source"] != sha(source):
+        raise ValueError("Initial evaluation archive changed")
+    delta = []
+    for i, (r, q, u) in enumerate(zip(read(source), questions, original["rows"], strict=True)):
+        assert r["sample_id"] == q["sample_id"] and q["question_id"] == u["q"] and u["seed"] == r["seed"]
+        correct = verified_answer(q, r["text"])
+        if correct != u["correct"]:
+            delta.append([i, correct])
+    save(BASE / k / "initial/regrade.json", dict(source=sha(source), differences=delta))
+    print(k, "changed answers", len(delta), flush=True)
+    if delta:
+        raise ValueError("Original and current scoring differ")
 
 
 def accepted_ids(k):
@@ -37,10 +78,7 @@ def grade(k, arm, kind):
     inputs = read(base / (kind + ".json"))["inputs"]
     orig = arm == "initial" and kind == "eval" and not source.exists()
     if orig:
-        root = CACHE.parent / "step_5_eval"
-        loc = root / "v7/initial_qwen3_4b_16k_thinking_off" if k == "qwen" else root / "transfer" / TAGS[k] / "initial"
-        source = loc / "responses.json"
-        assert read(loc / "summary.json")["step"] == 0
+        source = initial_source(k)
     if target.exists():
         obj = read(target)
         assert sha(source) == obj["source"] and sha(base / (kind + ".json")) == obj["inputs"]
@@ -78,7 +116,7 @@ def grade(k, arm, kind):
                 assert raw[i]["sample_id"] == q["sample_id"] and raw[i]["question_id"] == name
                 passed = raw[i]["correct"]
             else:
-                passed = bool(compute_score(q["data_source"], text, q["ground_truth"])["acc"])
+                passed = verified_answer(q, text)
             strict = reason == "stop" and graded_correct(text, q["ground_truth"])
         records.append(dict(q=name, seed=seed, stop=reason, correct=passed, strict=strict,
                             length=len(r["y"]), think_ends=text.count("</think>")))
@@ -108,12 +146,15 @@ def compare(a, b, kind, field="correct"):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
-    p.add_argument("kind", choices=["pilot", "eval"])
+    p.add_argument("kind", choices=["pilot", "eval", "regrade"])
     p.add_argument("keys", nargs="+", choices=MODELS)
     p.add_argument("--arms", nargs="+", default=["initial", "vanilla", "grpo", "sensitivity"])
     args = p.parse_args()
     activate_verl()
     for key in args.keys:
+        if args.kind == "regrade":
+            regrade_initial(key)
+            continue
         reports = {}
         for arm in args.arms:
             if not (BASE / key / arm / (args.kind + ".json")).is_file() and not (arm == "initial" and args.kind == "eval"):

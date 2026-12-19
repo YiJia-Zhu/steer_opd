@@ -97,3 +97,33 @@ def test_binding_rejects_stale_scores(tmp_path):
     task.write_text("{}")
     with pytest.raises(ValueError):
         bound(task, out)
+
+
+def test_verifier_worker_errors_cannot_be_cached_as_wrong(monkeypatch):
+    import v77_eval
+
+    def failed(*args):
+        print("Error in math_verify compute_score: failed to start pool")
+        return {"acc": 0}
+
+    monkeypatch.setattr(v77_eval, "compute_score", failed)
+    with pytest.raises(RuntimeError):
+        v77_eval.verified_answer(dict(data_source="test", sample_id="sample", ground_truth="4"), "4")
+
+
+def test_one_method_requires_qwen_and_two_other_strict_wins():
+    from v77_report import decision
+
+    cases = {k: dict(initial=3151, vanilla=3152, grpo=3350, sensitivity=3153)
+             for k in ("qwen", "granite", "olmo", "deepseek")}
+    cases["olmo"]["sensitivity"] = 3152
+    assert decision(cases, "sensitivity")["passed"]
+    cases["deepseek"]["initial"] = 3153
+    assert not decision(cases, "sensitivity")["passed"]
+    cases["deepseek"]["initial"] = 3151
+    cases["olmo"]["sensitivity"] = 3153
+    cases["qwen"]["vanilla"] = 3153
+    assert not decision(cases, "sensitivity")["passed"]
+    del cases["olmo"]["grpo"]
+    with pytest.raises(ValueError):
+        decision(cases, "sensitivity")
