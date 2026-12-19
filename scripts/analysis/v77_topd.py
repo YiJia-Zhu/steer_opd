@@ -7,7 +7,8 @@ inputs are aligned span scores, not normalized vocabulary probabilities.
 """
 import argparse
 import math
-from collections import defaultdict
+from collections import Counter, defaultdict
+from statistics import mean
 
 import torch
 
@@ -111,6 +112,38 @@ def prepare_proximal(k):
     packet(k, v["rows"], "proximal", positive_proximal(s["pos"], s["a"]), r["denominator"], lr=v["lr"])
 
 
+def group_diagnostics(flags, masks, raw, normalized, positive):
+    """Separate mixed-question preferences from coverage when GRPO has no positive."""
+    wins = Counter(q for q, good, _ in flags if good)
+    questions = [q for q, _, _ in flags]
+    residual_masks = [mask & bool(bad and not wins[q])
+                      for (q, _, bad), mask in zip(flags, masks, strict=True)]
+    residual = topd(raw, residual_masks, questions)
+    norms = [float(torch.cat(weights).double().norm()) for weights in (positive, residual)]
+    mixed = {}
+    for name, values in [("raw", raw), ("mix", [proximal(a.double()) for a in raw]), ("topd", normalized)]:
+        by_question = defaultdict(lambda: ([], []))
+        for (q, good, bad), m, a in zip(flags, masks, values, strict=True):
+            if (good or bad) and m.any():
+                by_question[q][int(good)].append(float(a[m].double().mean()))
+        gaps = [mean(pos)-mean(neg) for neg, pos in by_question.values() if pos and neg]
+        mixed[name] = dict(preferred=sum(x > 0 for x in gaps), total=len(gaps),
+                           mean_gap=mean(gaps) if gaps else None)
+    mass = missing = usable = 0.
+    for (q, _, bad), z in zip(flags, normalized, strict=True):
+        norm_sq = float(z.double().square().sum())
+        mass += norm_sq
+        if not wins[q]:
+            missing += norm_sq
+            if bad:
+                usable += norm_sq
+    return dict(mixed=mixed, groups_no_pos=len(set(questions))-len(wins),
+                nonempty=len({q for q, m in zip(questions, residual_masks, strict=True) if m.any()}),
+                wrong=sum(int(m.any()) for m in residual_masks), tokens=sum(int(m.sum()) for m in residual_masks),
+                topd_no_pos=missing/mass if mass else None, normal_no_pos=usable/mass if mass else None,
+                norm_over_positive=norms[1]/norms[0] if norms[0] else None)
+
+
 def diagnose(k, write_packet=False):
     folder = BASE / k
     source = folder / "vanilla/step1.pt"
@@ -124,6 +157,7 @@ def diagnose(k, write_packet=False):
     if write_packet:
         packet(k, v["rows"], "topd", scores, v["denominator"], lr=v["lr"])
     s = torch.load(folder / "signals.pt", weights_only=True, map_location="cpu")
+    groups = group_diagnostics(flags, masks, v["weights"], scores, s["pos"])
     valid = torch.cat(masks)
     wrong, abnormal = [torch.cat([torch.full_like(m, flag) for m, flag in zip(masks, branch, strict=True)])[valid]
                        for branch in ([bad for _, _, bad in flags], [not (ok or bad) for _, ok, bad in flags])]
@@ -145,6 +179,7 @@ def diagnose(k, write_packet=False):
                reverse=summary(r, r), proximal_reverse=summary(proximal(r), r),
                difference=summary(proximal(a) - proximal(b), r))
     save(folder / "topd_audit.json", out)
+    save(folder / "topd_coverage.json", dict(source=sha(folder / "topd_audit.json"), groups=groups))
     print(k, out, flush=True)
 
 

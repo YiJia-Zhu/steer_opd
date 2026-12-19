@@ -241,6 +241,20 @@ def test_topd_future_excludes_self_and_normalizes_by_question():
         topd(scores, masks[1:], ["a", "b", "a"])
 
 
+def test_topd_group_diagnostics_excludes_abnormal_and_weights_responses_equally():
+    from v77_topd import group_diagnostics
+
+    flags = [("a", True, False), ("a", False, True), ("a", False, True),
+             ("b", False, True), ("b", False, False), ("c", False, False)]
+    values = [torch.tensor(x) for x in ([1.], [0.], [1.8, 1.8, 1.8], [-2., 2.], [4.], [-2.])]
+    masks = [torch.ones_like(v, dtype=torch.bool) for v in values]
+    positive = [values[0]] + [torch.zeros_like(v) for v in values[1:]]
+    stats = group_diagnostics(flags, masks, values, values, positive)
+    assert stats["mixed"]["raw"]["preferred"] == stats["mixed"]["raw"]["total"] == 1
+    assert stats["groups_no_pos"] == 2 and stats["nonempty"] == stats["wrong"] == 1
+    assert stats["tokens"] == 2 and stats["normal_no_pos"]/stats["topd_no_pos"] == pytest.approx(8/28)
+
+
 def test_proximal_control_keeps_zero_masks_and_positive_group_rewards():
     from v77_topd import positive_proximal
 
