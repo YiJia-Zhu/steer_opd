@@ -42,10 +42,12 @@ def methods(a, b, u, fmt):
     return dict(
         a=a,
         b=b,
+        u=u,
         reverse=a - b,
         text=a * weights(a, 0, fmt),
         shuffled=a * weights(a, u, fmt),
         all_spans=a * weights(a, b, True),
+        all_spans_shuffled=a * weights(a, u, True),
         wa=a * weights(a, b, fmt),
     )
 
@@ -107,9 +109,70 @@ def whole_forks(cases, scores, tokenizer, matched_floor):
         pair[r["arm"]] = {k: float(np.mean(v)) for k, v in arms.items()}
     assert len(paired) == 27
     out = {}
+    deltas = {}
     for key in next(iter(paired.values()))[0]:
         delta = np.array([v[0][key] - v[1][key] for v in paired.values()])
+        deltas[key] = delta
         out[key] = dict(D=float(delta.mean()), positive=int((delta > 0).sum()))
+    for key, delta in deltas.items():
+        out[key]["gained_vs_a"] = [
+            i for i, x, y in zip(paired, deltas["a"], delta, strict=True) if x <= 0 < y
+        ]
+        out[key]["lost_vs_a"] = [i for i, x, y in zip(paired, deltas["a"], delta, strict=True) if y <= 0 < x]
+    for key, control in (("b", "u"), ("wa", "shuffled"), ("all_spans", "all_spans_shuffled")):
+        x, y = deltas[key], deltas[control]
+        out[key]["vs_shuffled"] = dict(
+            gained=[i for i, v, w in zip(paired, x, y, strict=True) if v > 0 >= w],
+            lost=[i for i, v, w in zip(paired, x, y, strict=True) if w > 0 >= v],
+        )
+    return out
+
+
+def layout_audit(original, teacher, same, shuffled, candidates, fixed):
+    """Keep pressure on the student format distinct from the two-sided score gap."""
+    s = np.asarray(original)
+    a, b, u = [np.asarray(x) - s for x in (teacher, same, shuffled)]
+    fmt = np.asarray([[formatting(x) for x in pair] for pair in candidates])
+    if s.shape != fmt.shape or s.shape[1] != 2:
+        raise ValueError("Expected [teacher format, student format] pairs")
+    values = methods(a, b, u, fmt)
+    values["matched_text"] = a * np.where(fmt, fixed, 1.0)
+    result = {}
+    for key, v in values.items():
+        # Same local logit-margin derivative as in probes. Only d was sampled.
+        c = -v[:, 1] * (1 + np.exp(s[:, 0]) - np.exp(s[:, 1]))
+        result[key] = dict(
+            penalized=int((c > 0).sum()),
+            penalty=float(c.clip(min=0).mean()),
+            reward=float((-c).clip(min=0).mean()),
+            gap=float(abs(v[:, 0] - v[:, 1]).mean()),
+        )
+    return result
+
+
+def granite_heading(rows):
+    """Post-hoc natural style check. Select by text independently of the mask."""
+    prefix = "**Step 1 – ".encode()
+    selected = [r for r in rows if r["raw"].startswith(prefix)]
+    out = dict(rows=len(selected), questions=len({r["q"] for r in selected}))
+    for name, marker in (("bold", b"**"), ("dash", " –".encode())):
+        start = prefix.index(marker)
+        locations = []
+        for r in selected:
+            (idx,) = np.flatnonzero((r["lo"] == start) & (r["hi"] == start + len(marker)))
+            locations.append(idx)
+        a, b, u, fmt, lp = (
+            np.array([r[k][i] for r, i in zip(selected, locations, strict=True)])
+            for k in ("a", "b", "u", "fmt", "lp")
+        )
+        out[name] = dict(
+            marked=int(fmt.sum()),
+            penalized=int((a < 0).sum()),
+            penalty={
+                k: float(np.mean((-v).clip(min=0) * (-np.expm1(lp))))
+                for k, v in methods(a, b, u, fmt).items()
+            },
+        )
     return out
 
 
@@ -139,6 +202,8 @@ def probes(group, pieces, original, teacher, same, shuffled, *, matched_floor=No
             signed_C=float(v.mean()),
             abs_C=float(np.abs(v).mean()),
             positive_C=int((v > 0).sum()),
+            recovered=int(((v > 0) & ~valid).sum()),
+            lost=int(((v <= 0) & valid).sum()),
             retained_count=int((v[valid] > 0).sum()),
             retained_C_pct=100 * v[valid].clip(min=0).sum() / c["a"][valid].sum() if valid.any() else None,
             sign_flips_vs_a=int((values[k] * a < 0).sum()),
@@ -195,6 +260,19 @@ def constructed():
                 ]
             )
             out[f"{name}_{layout}"] = stats
+            if name == "format":
+                subset = {"both": pairs, "inline": pairs[::2], "display": pairs[1::2]}[layout]
+                candidates = [[tokenizer.decode([t]) for t in r["tokens"][0]] for r, _ in subset]
+                stats["directions"] = layout_audit(
+                    *[[r[key] for r in rows] for key in ("original", "teacher", "same", "shuffled")],
+                    candidates,
+                    out["format_both"]["abs_c"]["retained_pct"] / 100,
+                )
+                for key, res in stats["directions"].items():
+                    if key in stats["methods"]:
+                        np.testing.assert_allclose(
+                            res["penalty"] + res["reward"], stats["methods"][key]["abs_C"]
+                        )
             if name == "format" and layout == "inline":
                 out["format_trace"] = {key: x[:32] for key, x in pts.items()}
 
@@ -356,6 +434,7 @@ def transfer(key):
             retained=audit_ratios(qid[mask], *(force[k][mask] for k in ("a", "wa", "shuffled"))),
         )
     if key == "granite":
+        out["heading"] = granite_heading(rows)
         cases = read(folder / "cases.json")
         out["audited_errors"] = []
         for idx, case in cases.items():
@@ -493,14 +572,14 @@ def plot(stats):
 
     q = stats["constructed"]
     g, d = (stats["transfer"][k]["trace"] for k in ("granite", "deepseek_low_sft54"))
-    p = q["format_both"]["abs_c"]["retained_pct"]
-    m = q["forks"]["positive_c"]["retained_pct"]
+    style = q["format_both"]["directions"]
+    p = 100 * style["wa"]["penalty"] / style["a"]["penalty"]
     left, right = axes[0]
     panel(
         left,
         q["format_trace"],
         "A    等价排版  ·  Qwen3-4B",
-        f"展示前 32 题的行内空格。全部 220 题、两种排版的扰动下降 {100 - p:.1f}%。",
+        f"展示前 32 题的行内空格。全部 440 处学生排版的平均惩罚下降 {100 - p:.1f}%。",
         "构造题序号",
         [1, 5, 10, 15, 20, 25, 30, 32],
         (-10, 12),
@@ -512,7 +591,7 @@ def plot(stats):
         right,
         t,
         "B    数学分叉  ·  Qwen3-4B",
-        f"原本有效的 24 处均保留纠错方向，合计保留 {m:.1f}% 的纠错强度。",
+        "27 个分叉中，绿色编号的 4 处被削弱。外部方向有误的 3 处仍未修正。",
         "分叉在诊断集中的原始编号",
         t["x"],
         (-22, 2.5),

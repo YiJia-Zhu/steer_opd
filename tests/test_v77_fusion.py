@@ -8,7 +8,17 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/analysis"))
-from v77_fusion import FLOOR, OUT, STEM, audit_ratios, formatting, weights
+from v77_fusion import FLOOR, OUT, STEM, audit_ratios, formatting, layout_audit, weights
+
+
+def test_opposite_directions_are_not_cancelled_or_confused_with_the_pair_gap():
+    s = np.full((2, 2), -4.0)
+    teacher = np.array([[-3.0, -6.0], [-3.0, -2.0]])
+    result = layout_audit(s, teacher, s, s, [["2", " "], [" ", "\n"]], 0.3)
+    assert result["a"] == pytest.approx(dict(penalized=1, penalty=1.0, reward=1.0, gap=2.0))
+    assert result["wa"]["penalty"] == pytest.approx(0.2)
+    assert result["wa"]["reward"] == pytest.approx(0.2)
+    assert result["wa"]["gap"] == pytest.approx((1.4 + 0.2) / 2)
 
 
 def test_whole_spans_only():
@@ -48,3 +58,10 @@ def test_plotted_data_and_control():
     assert q["format_both"]["n"] == 440 and q["forks"]["n"] == 27
     assert q["forks"]["matched_text_floor"] == pytest.approx(q["format_both"]["abs_c"]["retained_pct"] / 100)
     assert q["forks"]["methods"]["wa"]["retained_count"] == q["forks"]["methods"]["a"]["positive_C"]
+    for key, row in q["format_both"]["directions"].items():
+        if key != "matched_text":
+            assert row["penalty"] + row["reward"] == pytest.approx(q["format_both"]["methods"][key]["abs_C"])
+    for row in q["whole_forks"].values():
+        assert row["positive"] == q["whole_forks"]["a"]["positive"] + len(row["gained_vs_a"]) - len(
+            row["lost_vs_a"]
+        )
