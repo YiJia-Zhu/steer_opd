@@ -119,16 +119,33 @@ def test_published_natural_summary_preserves_fork_denominators():
         assert r["aligned"] == bool(r["verified"])
 
 
+def test_granite_first_three_preserve_correct_row_and_missing_score():
+    from v77_granite_tokens import STEM as trace_stem, check
+
+    data = read(OUT / f"{trace_stem}.json")
+    groups = check(data)
+    assert [r["row"] for r in groups[""]] == [0, 1, 2]
+    assert [r["row"] for r in groups["_wrong"]] == [0, 2, 5]
+    assert [r["row"] for r in groups["_forks"]] == [14, 36, 65]
+    first, second, third = groups[""]
+    assert first["q"] == second["q"] and first["source"] == "student 1"
+    assert second["kind"] == "answer" and second["prompt"]["reference"] is None
+    assert second["b"] is None and second["full"]["b"] is None
+    assert third["kind"] == "final" and third["source"] == "teacher"
+    assert [r["center"] for r in groups[""]] == [69, 327, 378]
+
+
 def test_granite_token_windows_follow_the_original_wrong_branch():
     from v77_granite_tokens import STEM as trace_stem, RADIUS, check
 
-    traces = read(OUT / f"{trace_stem}.json")
-    check(traces)
+    traces = check(read(OUT / f"{trace_stem}.json"))["_forks"]
     audit = read(OUT / f"{STEM}.json")
     points = [dict(zip(FIELDS, p, strict=True)) for p in audit["models"]["granite"]["points"]]
     assert [r["tokens"][RADIUS] for r in traces] == [" larger", "825", "822"]
-    for r in traces:
+    for r in read(OUT / f"{trace_stem}.json")["rows"]:
+        if r["kind"] == "answer":
+            continue
         (p,) = [p for p in points if p["row"] == r["row"] and p["pos"] == r["center"]]
-        assert p["label"] == "error"
+        assert p["label"] == r["kind"]
         for f in ("a", "b"):
-            assert r[f][RADIUS] == pytest.approx(p[f])
+            assert r[f][r["pos"].index(r["center"])] == pytest.approx(p[f])
