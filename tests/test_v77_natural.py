@@ -117,3 +117,18 @@ def test_published_natural_summary_preserves_fork_denominators():
     for r in forks["records"]:
         assert set(r["verified"]) <= set(r["different"])
         assert r["aligned"] == bool(r["verified"])
+
+
+def test_granite_token_windows_follow_the_original_wrong_branch():
+    from v77_granite_tokens import STEM as trace_stem, RADIUS, check
+
+    traces = read(OUT / f"{trace_stem}.json")
+    check(traces)
+    audit = read(OUT / f"{STEM}.json")
+    points = [dict(zip(FIELDS, p, strict=True)) for p in audit["models"]["granite"]["points"]]
+    assert [r["tokens"][RADIUS] for r in traces] == [" larger", "825", "822"]
+    for r in traces:
+        (p,) = [p for p in points if p["row"] == r["row"] and p["pos"] == r["center"]]
+        assert p["label"] == "error"
+        for f in ("a", "b"):
+            assert r[f][RADIUS] == pytest.approx(p[f])
