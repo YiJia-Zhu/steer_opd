@@ -39,8 +39,8 @@ def advance(param, grad, lr, first=None):
         p.addcdiv_(m, v.sqrt().div_((1 - b2 ** t) ** .5).add_(1e-8), value=-lr / (1 - b1 ** t))
 
 
-def project_wrong(model, positive):
-    """Replace W in p.grad by P + W - min(0, <P,W> / ||P||²) P, globally."""
+def gradient_products(model, positive):
+    """One Gram matrix across all parameter tensors, before global clipping."""
     sums = torch.zeros(3, device=next(model.parameters()).device, dtype=torch.float64)
     for name, p in model.named_parameters():
         if p.grad is None or p.grad.dtype != torch.float32 or p.grad.shape != positive[name].shape:
@@ -51,6 +51,12 @@ def project_wrong(model, positive):
     pp, pw, ww = sums.tolist()
     if not all(map(math.isfinite, (pp, pw, ww))):
         raise ValueError("Nonfinite gradient geometry")
+    return pp, pw, ww
+
+
+def project_wrong(model, positive):
+    """Replace W in p.grad by P + W - min(0, <P,W> / ||P||²) P, globally."""
+    pp, pw, ww = gradient_products(model, positive)
     conflict = min(0., pw / pp) if pp else 0.
     for name, p in model.named_parameters():
         for a, b in zip(positive[name].flatten().split(1 << 21), p.grad.view(-1).split(1 << 21), strict=True):
@@ -74,6 +80,32 @@ def projected_backward(model, task, backward):
     model.zero_grad(set_to_none=True)
     backward(model, *zip(*neg), task["denominator"])
     return project_wrong(model, gradient)
+
+
+def gated_backward(model, task, backward):
+    """Measure transfer to native positives. Never apply the probe gradients."""
+    rows, main = task["rows"], task["weights"]
+    anchor, wrong = task["anchor"], task["wrong"]
+    denom = task["dense_denominator"]
+    for p, w, m in zip(anchor, wrong, main, strict=True):
+        if (p.any() and w.any()) or (p > 0).any() != (m > 0).any():
+            raise ValueError("Invalid reward routing")
+    if any(w.any() for w in wrong) and any(p.any() for p in anchor):
+        backward(model, rows, anchor, denom)
+        gradient = {n: p.grad.detach().to("cpu", copy=True) for n, p in model.named_parameters()}
+        model.zero_grad(set_to_none=True)
+        backward(model, rows, wrong, denom)
+        pp, pw, ww = gradient_products(model, gradient)
+        del gradient
+        model.zero_grad(set_to_none=True)
+    else:
+        pp = pw = ww = 0.
+    accepted = bool(pp > 0 and ww > 0 and pw > 0)
+    weights = [m.clamp_min(0.) + w for m, w in zip(main, wrong, strict=True)] if accepted else main
+    effective = denom if accepted else task["denominator"]
+    backward(model, rows, weights, effective)
+    return dict(accepted=accepted, inner=pw, positive_norm=pp**.5, wrong_norm=ww**.5,
+                cosine=pw/(pp*ww)**.5 if pp and ww else None, effective_denominator=effective)
 
 
 def update(task, path, dest, fraction, checkpoint_content_id):
@@ -117,7 +149,10 @@ def update(task, path, dest, fraction, checkpoint_content_id):
     model.train()
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     extra = {}
-    if task["arm"] == "pcgrad":
+    if task["arm"] == "gate":
+        extra["gate"] = gated_backward(model, task, backward)
+        print("gate", extra["gate"], flush=True)
+    elif task["arm"] == "pcgrad":
         extra["projection"] = projected_backward(model, task, backward)
         print("projection", extra["projection"], flush=True)
     else:

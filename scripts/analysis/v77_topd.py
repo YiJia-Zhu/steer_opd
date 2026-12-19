@@ -78,6 +78,26 @@ def positive_proximal(positive, wrong):
     return weights
 
 
+def add_outcome(topd_advantages, outcomes):
+    """Keep TOP-D intact. GRPO is a separate reward on native student tokens."""
+    combined = []
+    for t, g in zip(topd_advantages, outcomes, strict=True):
+        if t.shape != g.shape or not torch.all(g == g[0]):
+            raise ValueError("Expected a constant outcome on each response")
+        combined.append(t + g)
+    return combined
+
+
+def prepare_anchored(k):
+    folder = BASE / k
+    t, g = [torch.load(folder / a / "step1.pt", map_location="cpu", weights_only=True)
+            for a in ("topd", "grpo")]
+    assert t["rows"] == g["rows"] and t["grades"] == g["grades"] == sha(folder / "grades1.json")
+    assert t["denominator"] > 40000 and t["lr"] == g["lr"]
+    packet(k, t["rows"], "anchored", add_outcome(t["weights"], g["weights"]),
+           t["denominator"], lr=t["lr"])
+
+
 def prepare_proximal(k):
     folder = BASE / k
     v = torch.load(folder / "vanilla/step1.pt", map_location="cpu", weights_only=True)
@@ -161,12 +181,15 @@ if __name__ == "__main__":
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--prepare", action="store_true")
     action.add_argument("--proximal", action="store_true")
+    action.add_argument("--anchored", action="store_true")
     args = parser.parse_args()
     torch.set_num_threads(2)
     activate_verl()
     save(BASE / "topd_forks.json", natural_forks())
     for key in args.keys:
-        if args.proximal:
+        if args.anchored:
+            prepare_anchored(key)
+        elif args.proximal:
             prepare_proximal(key)
         else:
             diagnose(key, args.prepare)

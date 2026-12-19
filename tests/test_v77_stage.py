@@ -251,3 +251,34 @@ def test_graded_uses_one_residual_and_only_reweights_positive():
     assert not out[3].any()
     with pytest.raises(ValueError):
         graded_weights(g[:1], v[:1], [x], [b])
+
+
+def test_topd_outcome_preserves_inactive_trajectories_and_native_terminals():
+    from v77_topd import add_outcome
+
+    t = torch.tensor([1., -1., 0.])
+    w, v = add_outcome([t, t], [torch.full_like(t, .5), torch.zeros_like(t)])
+    assert torch.equal(v, t) and torch.equal(w, torch.tensor([1.5, -.5, .5]))
+    with pytest.raises(ValueError):
+        add_outcome([t], [t])
+
+
+@pytest.mark.parametrize("direction", [1., -1., 0.])
+def test_gate_checks_native_rewards_then_recomputes_the_entire_update(direction):
+    from v77_train import gated_backward
+    model = torch.nn.Linear(2, 1, bias=False)
+    z = torch.zeros(1)
+    task = dict(rows=[torch.tensor([1., 0.]), torch.tensor([direction, 1.])],
+                weights=[z+2., z-.5], wrong=[z, z+1.], anchor=[z+1., z],
+                dense_denominator=9, denominator=5)
+
+    def backward(model, rows, adv, denom):
+        assert model.weight.grad is None
+        for r, x in zip(rows, adv, strict=True):
+            (model(r)*x/denom).sum().backward()
+
+    stats = gated_backward(model, task, backward)
+    assert stats["accepted"] == (direction > 0)
+    weight = 1. if direction > 0 else -.5
+    target = torch.tensor([[2.+weight*direction, weight]])/(9 if direction > 0 else 5)
+    torch.testing.assert_close(model.weight.grad, target)

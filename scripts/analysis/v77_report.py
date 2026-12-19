@@ -33,6 +33,12 @@ def provenance(k, arm):
         assert update["step"] == task["step"] == step and update["arm"] == task["arm"] == arm
         assert task["lr"] == update["lr"] and update["denominator"] == task["denominator"]
         assert task["grades"] == sha(grades) and update["model"] in accepted_ids(k)
+        if arm == "gate":
+            route = update["gate"]
+            assert route["accepted"] == (route["inner"] > 0)
+            assert route["effective_denominator"] == task["dense_denominator" if route["accepted"] else "denominator"]
+            if route["cosine"] is not None:
+                assert abs(route["cosine"] - route["inner"]/(route["positive_norm"]*route["wrong_norm"])) < 1e-8
         if step == 2:
             assert task["parent"] == history[0]["updated_model"]
             assert history[0]["gradient_sha256"] == task["first_grad"] == update["gradient_sha256"]

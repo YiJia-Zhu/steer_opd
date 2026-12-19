@@ -18,7 +18,8 @@ from steer_opd.training.verl_entry import activate_verl
 
 BASE = CACHE / "v77"
 TEACHER = "Qwen3.5-35B-A3B"
-ALL_ROWS = (None, "vanilla", "filtered", "topd")
+TOPD_ARMS = ("topd", "anchored")
+ALL_ROWS = (None, "vanilla", "filtered", *TOPD_ARMS)
 
 
 def sha(path):
@@ -209,6 +210,30 @@ def graded_weights(grpo, external, a, b):
     return out
 
 
+def gate_packet(k, rows, reward, ext, pos, a, b, n, reward_denom, step=1):
+    main = positive_credit(reward, ext)
+    wrong = [x-y for x, y in zip(a, b, strict=True)]
+    for p, w, g in zip(pos, wrong, main, strict=True):
+        assert p.shape == g.shape == w.shape and torch.isfinite(w).all()
+        assert not (p.any() and w.any()) and (g > 0).any().item() == p.any().item()
+    packet(k, rows, "gate", main, reward_denom, step=step,
+           probe=dict(anchor=pos, wrong=wrong, dense_denominator=max(40000, n)))
+
+
+def prepare_gate(k):
+    folder = BASE / k
+    v, g, r = [torch.load(folder / a / "step1.pt", map_location="cpu", weights_only=True)
+               for a in ["vanilla", "grpo", "reverse"]]
+    assert v["rows"] == g["rows"] == r["rows"]
+    assert v["grades"] == g["grades"] == r["grades"] == sha(folder / "grades1.json")
+    s = torch.load(folder / "signals.pt", map_location="cpu", weights_only=True)
+    flags = read(folder / "grades1.json")["flags"]
+    for (_, good, bad), p, x, y, w in zip(flags, s["pos"], s["a"], s["b"], r["weights"], strict=True):
+        assert (good or not p.any()) and (bad or not x.any() and not y.any())
+        assert torch.equal(w, p+(x-y))
+    gate_packet(k, v["rows"], g["weights"], v["weights"], s["pos"], s["a"], s["b"], s["n"], g["denominator"])
+
+
 def prepare_graded(k):
     folder = BASE / k
     v, g, old = [torch.load(folder / a / "step1.pt", map_location="cpu", weights_only=True)
@@ -247,7 +272,7 @@ def prepare_self_only(k):
     packet(k, r["rows"], "self_only", s["b"], max(n_wrong, 40000), lr=r["lr"])
 
 
-def packet(k, rows, arm, adv, denom, step=1, lr=1e-5):
+def packet(k, rows, arm, adv, denom, step=1, lr=1e-5, probe=None):
     folder = BASE / k / arm
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"step{step}.pt"
@@ -259,6 +284,10 @@ def packet(k, rows, arm, adv, denom, step=1, lr=1e-5):
         original.append(read(DEST / "qwen_remote.json")["content_id"])
     obj = dict(mode="update", arm=arm, step=step, originals=original, rows=compact, weights=adv,
                denominator=denom, lr=lr, grades=sha((folder if step == 2 else folder.parent) / f"grades{step}.json"))
+    if arm == "gate":
+        if not probe:
+            raise ValueError("Missing teacher-independent reward probe")
+        obj.update(probe)
     if arm == "pcgrad":
         flags = read((folder if step == 2 else folder.parent) / f"grades{step}.json")["flags"]
         assert all(good or wrong or not w.any() for (_, good, wrong), w in zip(flags, adv, strict=True))
@@ -269,8 +298,10 @@ def packet(k, rows, arm, adv, denom, step=1, lr=1e-5):
         obj.update(parent=prev["updated_model"], first_grad=prev["gradient_sha256"])
     if path.exists():
         old = torch.load(path, map_location="cpu", weights_only=True)
-        assert all(torch.equal(x, y) for x, y in zip(old.pop("weights"), adv, strict=True))
-        assert old == {key: val for key, val in obj.items() if key != "weights"}
+        verify = obj.copy()
+        for key in (["weights", "anchor", "wrong"] if arm == "gate" else ["weights"]):
+            assert all(torch.equal(x, y) for x, y in zip(old.pop(key), verify.pop(key), strict=True))
+        assert old == verify
     else:
         from steer_opd.resumable_core import atomic_torch
         atomic_torch(path, obj)
@@ -319,7 +350,7 @@ def scoring(k, rows, tok, gold, arm=None):
     target = BASE / k / arm if arm else BASE / k
     student, teacher = ByteLevelCodec(tok), ByteLevelCodec(tokenizer(TEACHER))
     refs, t, s = {}, {}, {}
-    if arm not in ("vanilla", "credit", "topd", "proximal"):
+    if arm not in ("vanilla", "credit", "proximal", *TOPD_ARMS):
         meta = solution_manifest("data/opd/dapo_tpass_splits_manifest_v1.json")
         plan = dict(solution_cache=meta, input_data_dir=meta["output_dir"],
                     assets=dict(model_content_ids=dict(teacher=meta["teacher_model_content_id"])),
@@ -328,11 +359,11 @@ def scoring(k, rows, tok, gold, arm=None):
         print("references", info, flush=True)
         assert not info["skipped"]
         refs = {i: p for i, p, y in tasks}
-    if arm in ("credit", "graded"):
+    if arm in ("credit", "graded", "gate"):
         reward, _ = rewards(rows)
     for i, r in enumerate(rows):
-        if arm in ("credit", "graded"):
-            if not (reward[i][0] > 0 or (arm == "graded" and r["sv_student_negative"])):
+        if arm in ("credit", "graded", "gate"):
+            if not (reward[i][0] > 0 or (arm in ("graded", "gate") and r["sv_student_negative"])):
                 continue
         elif arm not in ALL_ROWS and not r["sv_student_negative"]:
             continue
@@ -374,11 +405,16 @@ if __name__ == "__main__":
     initial.add_argument("--add-first", action="store_true")
     initial.add_argument("--self-only-first", action="store_true")
     initial.add_argument("--credit-first", action="store_true")
+    initial.add_argument("--gate-first", action="store_true")
     initial.add_argument("--graded-first", action="store_true")
     args = parser.parse_args()
     torch.set_num_threads(2)
     for key in args.keys:
-        if args.graded_first:
+        if args.gate_first:
+            if args.arm:
+                parser.error("First-batch options cannot take --arm")
+            prepare_gate(key)
+        elif args.graded_first:
             if args.arm:
                 parser.error("First-batch options cannot take --arm")
             prepare_additive(key)

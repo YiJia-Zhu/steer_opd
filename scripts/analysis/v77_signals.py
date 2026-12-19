@@ -4,8 +4,8 @@ from collections import Counter
 
 import torch
 
-from v77_stage import (ALL_ROWS, BASE, MODELS, TEACHER, DEST, ByteLevelCodec, activate_verl, add_negative, bound,
-                       filter_only, fuse, graded_weights, identity, packet, positive_credit, prepare_geometry, read, rewards,
+from v77_stage import (ALL_ROWS, BASE, MODELS, TEACHER, TOPD_ARMS, DEST, ByteLevelCodec, activate_verl, add_negative, bound,
+                       filter_only, fuse, gate_packet, graded_weights, identity, packet, positive_credit, prepare_geometry, read, rewards,
                        rows_for, save, sha, tokenizer)
 from dynamic_sv import repetitive_suffix_keep_length
 from steer_opd.math_data import prompt_ids
@@ -29,10 +29,10 @@ def materialize(k, arm=None):
     student_rows = read(folder / "student.json")["inputs"]
     teacher_rows = read(folder / "teacher.json")["inputs"]
     expected = {str(i) for i, r in enumerate(rows) if arm in ALL_ROWS or r["sv_student_negative"]}
-    if arm in ("credit", "graded"):
+    if arm in ("credit", "graded", "gate"):
         reward, reward_denom = rewards(rows)
         expected = {str(i) for i, g in enumerate(reward)
-                    if g[0] > 0 or (arm == "graded" and rows[i]["sv_student_negative"])}
+                    if g[0] > 0 or (arm in ("graded", "gate") and rows[i]["sv_student_negative"])}
     assert set(ss) == set(tt) == set(student_rows) == set(teacher_rows) == expected
     pos, _ = rewards(rows, positive_only=True)
     n, n_vanilla = sum(w.numel() for w in pos if w.any()), 0
@@ -66,7 +66,7 @@ def materialize(k, arm=None):
             assert r["sv_student_negative"] and not student_rows[j]["ref"]
             a.append(scored.advantages)
             n += scored.valid_tokens
-        elif r["sv_student_negative"] and arm not in ("vanilla", "topd"):
+        elif r["sv_student_negative"] and arm not in ("vanilla", *TOPD_ARMS):
             assert student_rows[j]["ref"] and len(ss[j]["ref"]) == len(y)
             ref = torch.tensor(ss[j]["ref"])
             delta = (_span_means(plan, ref, "student", empty.clone())
@@ -77,6 +77,9 @@ def materialize(k, arm=None):
         else:
             a.append(empty)
             b.append(empty)
+    if arm == "gate":
+        gate_packet(k, rows, reward, vanilla, pos, a, b, n, reward_denom, step=step)
+        return
     if arm == "graded":
         packet(k, rows, arm, graded_weights(reward, vanilla, a, b), max(n, 40000), step=step)
         return
@@ -84,10 +87,12 @@ def materialize(k, arm=None):
         from v77_topd import positive_proximal
         packet(k, rows, arm, positive_proximal(pos, a), max(n, 40000), step=step)
         return
-    if arm == "topd":
-        from v77_topd import topd
+    if arm in TOPD_ARMS:
+        from v77_topd import add_outcome, topd
         assert len(masks) == len(rows) and sum(int(m.sum()) for m in masks) == n_vanilla
         weights = topd(vanilla, masks, [r["question_id"] for r in rows])
+        if arm == "anchored":
+            weights = add_outcome(weights, rewards(rows)[0])
         packet(k, rows, arm, weights, n_vanilla, step=step)
         return
     if arm == "credit":
