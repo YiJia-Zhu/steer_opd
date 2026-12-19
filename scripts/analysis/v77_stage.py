@@ -198,6 +198,30 @@ def prepare_credit(k):
     packet(k, g["rows"], "credit", positive_credit(g["weights"], v["weights"]), g["denominator"], lr=g["lr"])
 
 
+def graded_weights(grpo, external, a, b):
+    """Retain outcome penalties and add the reverse OPD signal on verified errors."""
+    main = positive_credit(grpo, external)
+    out = []
+    for g, x, y in zip(main, a, b, strict=True):
+        if g.shape != x.shape or x.shape != y.shape or ((g > 0).any() and (x.any() or y.any())):
+            raise ValueError("Misrouted OPD residual")
+        out.append(g + (x - y))
+    return out
+
+
+def prepare_graded(k):
+    folder = BASE / k
+    v, g, old = [torch.load(folder / a / "step1.pt", map_location="cpu", weights_only=True)
+                 for a in ["vanilla", "grpo", "additive"]]
+    assert v["rows"] == g["rows"] == old["rows"]
+    assert v["grades"] == g["grades"] == old["grades"] == sha(folder / "grades1.json")
+    s = torch.load(folder / "signals.pt", map_location="cpu", weights_only=True)
+    weights = graded_weights(g["weights"], v["weights"], s["a"], s["b"])
+    for w, p, prev in zip(weights, s["pos"], old["weights"], strict=True):
+        assert p.any() or torch.equal(w, prev)
+    packet(k, v["rows"], "graded", weights, old["denominator"], lr=v["lr"])
+
+
 def prepare_additive(k):
     folder = BASE / k
     r, g = [torch.load(folder / a / "step1.pt", map_location="cpu", weights_only=True)
@@ -304,11 +328,11 @@ def scoring(k, rows, tok, gold, arm=None):
         print("references", info, flush=True)
         assert not info["skipped"]
         refs = {i: p for i, p, y in tasks}
-    if arm == "credit":
+    if arm in ("credit", "graded"):
         reward, _ = rewards(rows)
     for i, r in enumerate(rows):
-        if arm == "credit":
-            if not reward[i][0] > 0:
+        if arm in ("credit", "graded"):
+            if not (reward[i][0] > 0 or (arm == "graded" and r["sv_student_negative"])):
                 continue
         elif arm not in ALL_ROWS and not r["sv_student_negative"]:
             continue
@@ -350,10 +374,16 @@ if __name__ == "__main__":
     initial.add_argument("--add-first", action="store_true")
     initial.add_argument("--self-only-first", action="store_true")
     initial.add_argument("--credit-first", action="store_true")
+    initial.add_argument("--graded-first", action="store_true")
     args = parser.parse_args()
     torch.set_num_threads(2)
     for key in args.keys:
-        if args.filter_first or args.project_first or args.add_first or args.self_only_first or args.credit_first:
+        if args.graded_first:
+            if args.arm:
+                parser.error("First-batch options cannot take --arm")
+            prepare_additive(key)
+            prepare_graded(key)
+        elif args.filter_first or args.project_first or args.add_first or args.self_only_first or args.credit_first:
             if args.arm:
                 parser.error("First-batch options cannot take --arm")
             if args.credit_first:

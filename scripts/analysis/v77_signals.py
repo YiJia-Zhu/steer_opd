@@ -5,7 +5,7 @@ from collections import Counter
 import torch
 
 from v77_stage import (ALL_ROWS, BASE, MODELS, TEACHER, DEST, ByteLevelCodec, activate_verl, add_negative, bound,
-                       filter_only, fuse, identity, packet, positive_credit, prepare_geometry, read, rewards,
+                       filter_only, fuse, graded_weights, identity, packet, positive_credit, prepare_geometry, read, rewards,
                        rows_for, save, sha, tokenizer)
 from dynamic_sv import repetitive_suffix_keep_length
 from steer_opd.math_data import prompt_ids
@@ -29,9 +29,10 @@ def materialize(k, arm=None):
     student_rows = read(folder / "student.json")["inputs"]
     teacher_rows = read(folder / "teacher.json")["inputs"]
     expected = {str(i) for i, r in enumerate(rows) if arm in ALL_ROWS or r["sv_student_negative"]}
-    if arm == "credit":
+    if arm in ("credit", "graded"):
         reward, reward_denom = rewards(rows)
-        expected = {str(i) for i, g in enumerate(reward) if g[0] > 0}
+        expected = {str(i) for i, g in enumerate(reward)
+                    if g[0] > 0 or (arm == "graded" and rows[i]["sv_student_negative"])}
     assert set(ss) == set(tt) == set(student_rows) == set(teacher_rows) == expected
     pos, _ = rewards(rows, positive_only=True)
     n, n_vanilla = sum(w.numel() for w in pos if w.any()), 0
@@ -76,6 +77,9 @@ def materialize(k, arm=None):
         else:
             a.append(empty)
             b.append(empty)
+    if arm == "graded":
+        packet(k, rows, arm, graded_weights(reward, vanilla, a, b), max(n, 40000), step=step)
+        return
     if arm == "proximal":
         from v77_topd import positive_proximal
         packet(k, rows, arm, positive_proximal(pos, a), max(n, 40000), step=step)

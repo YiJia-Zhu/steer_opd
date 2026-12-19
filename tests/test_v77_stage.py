@@ -234,3 +234,20 @@ def test_proximal_control_keeps_zero_masks_and_positive_group_rewards():
     torch.testing.assert_close(wrong[2:], a[2:], atol=1e-11, rtol=1e-6)
     with pytest.raises(ValueError):
         positive_proximal([p], [a])
+
+
+def test_graded_uses_one_residual_and_only_reweights_positive():
+    from v77_stage import graded_weights, positive_credit
+
+    zero = torch.zeros(3)
+    x = torch.tensor([-2., 1., -1.])
+    b = torch.tensor([-1., 0., -1.])
+    g = [zero+1., zero-.5, zero, zero]
+    v = [x, x, x, x]
+    out = graded_weights(g, v, [zero, x, x, zero], [zero, b, b, zero])
+    torch.testing.assert_close(out[0], positive_credit(g, v)[0])
+    torch.testing.assert_close(out[1], g[1] + (x-b))
+    torch.testing.assert_close(out[2], x-b)
+    assert not out[3].any()
+    with pytest.raises(ValueError):
+        graded_weights(g[:1], v[:1], [x], [b])
