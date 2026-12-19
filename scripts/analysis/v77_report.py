@@ -1,5 +1,7 @@
 """Audit two-step provenance and compare one fixed candidate across all four students."""
 import argparse
+from collections import Counter
+from hashlib import sha256
 import json
 
 import torch
@@ -22,6 +24,42 @@ def decision(scores, candidate):
     return dict(students=wins, passed=wins["qwen"] and sum(wins.values()) >= 3)
 
 
+def gate_coverage(task, flags, accepted):
+    """Rebuild the two potential routes from outcome flags, independent of the training code."""
+    sizes = Counter(q for q, _, _ in flags)
+    wins = Counter(q for q, good, _ in flags if good)
+    assert set(sizes.values()) == {4}
+    counts = Counter()
+    mass = Counter()
+    active_tokens = 0
+    for (q, good, bad), row, m, p, w in zip(
+            flags, task["rows"], task["weights"], task["anchor"], task["wrong"], strict=True):
+        assert not (good and bad)
+        assert m.shape == w.shape == p.shape == (len(row["token_ids"]),)
+        assert all(torch.isfinite(t).all() for t in (p, w, m))
+        reward = 2 * (int(good) - wins[q]/4) if good or bad else 0.
+        assert torch.all(p == max(reward, 0.))
+        if reward > 0:
+            assert (m > 0).all() and abs((m.double()/reward).log().mean()) < 1e-5
+            counts["positive"] += 1
+        else:
+            assert torch.all(m == reward)
+        if reward:
+            active_tokens += m.numel()
+        if bad:
+            source = "student" if wins[q] else "teacher"
+            counts[source] += 1
+            if accepted and w.any():
+                counts[source + "_used"] += 1
+                mass[source] += float(w.double().square().sum())
+            if not accepted and reward:
+                counts["penalty"] += 1
+        else:
+            assert not w.any()
+    assert task["denominator"] == max(active_tokens, 40000)
+    return dict(rows=dict(counts), wrong_signal_sq=dict(mass))
+
+
 def provenance(k, arm):
     folder = BASE / k / arm
     history = []
@@ -33,12 +71,16 @@ def provenance(k, arm):
         assert update["step"] == task["step"] == step and update["arm"] == task["arm"] == arm
         assert task["lr"] == update["lr"] and update["denominator"] == task["denominator"]
         assert task["grades"] == sha(grades) and update["model"] in accepted_ids(k)
+        assert len(task["rows"]) == len(task["weights"]) == 128
+        if step == 1:
+            first_rows = sha256(json.dumps(task["rows"], sort_keys=True).encode()).hexdigest()
         if arm == "gate":
             route = update["gate"]
             assert route["accepted"] == (route["inner"] > 0)
             assert route["effective_denominator"] == task["dense_denominator" if route["accepted"] else "denominator"]
             if route["cosine"] is not None:
                 assert abs(route["cosine"] - route["inner"]/(route["positive_norm"]*route["wrong_norm"])) < 1e-8
+            update["coverage"] = gate_coverage(task, read(grades)["flags"], route["accepted"])
         if step == 2:
             assert task["parent"] == history[0]["updated_model"]
             assert history[0]["gradient_sha256"] == task["first_grad"] == update["gradient_sha256"]
@@ -48,11 +90,10 @@ def provenance(k, arm):
             for i, (row, gen, (p, seed)) in enumerate(zip(task["rows"], batch["rows"], inputs, strict=True)):
                 assert row == {"token_ids": gen["y"], "prompt_token_ids": p}
                 assert seed == 42 + i % 4
-            assert len(task["rows"]) == 128
         history.append(update)
     result = bound(folder.parent / "eval.json", folder / "eval.json", history[1]["updated_model"])
     assert len(result["rows"]) == 620
-    return dict(updates=history, rollout_job=batch["job"], eval_job=result["job"],
+    return dict(updates=history, first_rows=first_rows, rollout_job=batch["job"], eval_job=result["job"],
                 sampling=result["sampling"], repetition=result["repetition"],
                 training_sampling=batch["sampling"], training_repetition=batch["repetition"],
                 training_stats=read(grades)["stats"])
@@ -69,6 +110,8 @@ def audit(k, candidate):
         assert all(r[key] == r["training_" + key] == meta["vanilla"][key] for r in meta.values())
     assert len({h["lr"] for arm in meta.values() for h in arm["updates"]}) == 1
     assert len({arm["updates"][0]["model"] for arm in meta.values()}) == 1
+    assert len({arm["first_rows"] for arm in meta.values()}) == 1
+    assert len({h["backward_source"] for arm in meta.values() for h in arm["updates"]}) == 1
     report, scores = {}, {}
     for arm, data in raw.items():
         stats = summary(data["rows"], "eval")

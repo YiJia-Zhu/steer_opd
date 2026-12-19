@@ -129,6 +129,25 @@ def test_one_method_requires_qwen_and_two_other_strict_wins():
         decision(cases, "sensitivity")
 
 
+def test_gate_coverage_distinguishes_reading_a_reference_from_using_it():
+    from v77_report import gate_coverage
+
+    flags = [("a", True, False), ("a", False, True)] + [("a", False, False)] * 2
+    flags += [("b", False, True)] * 4
+    z, one = torch.zeros(2), torch.ones(2)
+    task = dict(rows=[dict(token_ids=[1, 2])] * 8, denominator=40000,
+                anchor=[1.5*one] + [z]*7, weights=[torch.tensor([3., .75]), -.5*one] + [z]*6,
+                wrong=[z, one, z, z] + [-one]*4)
+    used = gate_coverage(task, flags, True)
+    assert used["wrong_signal_sq"] == {"student": 2., "teacher": 8.}
+    assert used["rows"]["teacher_used"] == 4
+    skipped = gate_coverage(task, flags, False)
+    assert skipped["wrong_signal_sq"] == {} and skipped["rows"]["penalty"] == 1
+    task["wrong"][2] = one
+    with pytest.raises(AssertionError):
+        gate_coverage(task, flags, True)
+
+
 def test_incremental_filter_keeps_nonnegative_and_invalid_paths():
     from v77_stage import filter_only
 
