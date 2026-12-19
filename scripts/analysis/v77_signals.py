@@ -4,7 +4,8 @@ from collections import Counter
 
 import torch
 
-from v77_stage import (ALL_ROWS, BASE, MODELS, TEACHER, DEST, ByteLevelCodec, activate_verl, bound, filter_only, fuse,
+from v77_stage import (ALL_ROWS, BASE, MODELS, TEACHER, DEST, ByteLevelCodec, activate_verl, add_negative, bound,
+                       filter_only, fuse,
                        identity, packet, prepare_geometry, read, rewards, rows_for, save, sha, tokenizer)
 from dynamic_sv import repetitive_suffix_keep_length
 from steer_opd.math_data import prompt_ids
@@ -79,6 +80,8 @@ def materialize(k, arm=None):
                 packet(k, rows, method, weights, n_vanilla, step=step)
                 continue
             weights = [p + fuse(method, x, y) for x, y, p in zip(a, b, pos, strict=True)]
+            if method == "additive":
+                weights = add_negative(weights, rewards(rows)[0])
             packet(k, rows, method, weights, max(n, 40000), step=step)
 
 
@@ -108,16 +111,43 @@ def audit(k):
     print(k, out, flush=True)
 
 
+def tail_audit(k):
+    """Compare credit tails before multiplication by the parameter Jacobian."""
+    folder = BASE / k
+    path = folder / "signals.pt"
+    signals = torch.load(path, weights_only=True, map_location="cpu")
+    a, b = [torch.cat(signals[key]).double() for key in ("a", "b")]
+    n = signals["n"] - sum(w.numel() for w in signals["pos"] if w.any())
+    r = a - b
+    assert n >= ((a != 0) | (b != 0)).sum() and r.norm() > 0
+    bounded = 2 * torch.tanh(r / 2)
+    mass = r.square().sum()
+    out = dict(source=sha(path), valid_wrong=n, mean=float(r.sum()) / n,
+               fraction_below_minus_two=int((r < -2).sum()) / n,
+               mass_below_minus_two=float(r[r < -2].square().sum() / mass),
+               mass_above_two=float(r[r > 2].square().sum() / mass),
+               bounded_norm_ratio=float(bounded.norm() / r.norm()),
+               bounded_cosine=float(torch.cosine_similarity(r, bounded, 0)))
+    save(folder / "tails.json", out)
+    print(k, out, flush=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("keys", nargs="+", choices=MODELS)
     parser.add_argument("--arm")
     parser.add_argument("--audit", action="store_true")
+    parser.add_argument("--tails", action="store_true")
     args = parser.parse_args()
     torch.set_num_threads(2)
-    if not args.audit:
+    if not (args.audit or args.tails):
         activate_verl()
     for key in args.keys:
+        if args.tails:
+            if args.arm or args.audit:
+                parser.error("Use --tails alone on a scored first batch")
+            tail_audit(key)
+            continue
         if not args.audit:
             materialize(key, args.arm)
         if not args.arm:

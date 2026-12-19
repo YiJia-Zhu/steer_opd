@@ -126,7 +126,7 @@ def rewards(rows, *, positive_only=False):
 def fuse(method, a, b):
     if method == "sensitivity":
         return -torch.expm1(-b.abs()) * a
-    if method in ("reverse", "pcgrad"):
+    if method in ("reverse", "pcgrad", "additive"):
         return a - b
     if method == "opsd":
         return b
@@ -164,6 +164,36 @@ def prepare_projection(k):
     v = torch.load(folder / "reverse/step1.pt", map_location="cpu", weights_only=True)
     assert v["arm"] == "reverse" and v["step"] == 1 and v["grades"] == sha(folder / "grades1.json")
     packet(k, v["rows"], "pcgrad", v["weights"], v["denominator"], lr=v["lr"])
+
+
+def add_negative(adv, grpo):
+    """Restore the negative part of GRPO, keeping the positive reward exactly once."""
+    return [w + g.clamp_max(0.) for w, g in zip(adv, grpo, strict=True)]
+
+
+def prepare_additive(k):
+    folder = BASE / k
+    r, g = [torch.load(folder / a / "step1.pt", map_location="cpu", weights_only=True)
+            for a in ["reverse", "grpo"]]
+    assert r["rows"] == g["rows"] and r["grades"] == g["grades"] == sha(folder / "grades1.json")
+    weights = add_negative(r["weights"], g["weights"])
+    s = torch.load(folder / "signals.pt", map_location="cpu", weights_only=True)
+    for z, u, x, y in zip(weights, g["weights"], s["a"], s["b"], strict=True):
+        assert torch.equal(z, u + (x-y))
+    packet(k, r["rows"], "additive", weights, r["denominator"], lr=r["lr"])
+
+
+def prepare_self_only(k):
+    """One-step control on exactly the same normal mistakes and common spans."""
+    folder = BASE / k
+    r = torch.load(folder / "reverse/step1.pt", map_location="cpu", weights_only=True)
+    s = torch.load(folder / "signals.pt", map_location="cpu", weights_only=True)
+    flags = read(folder / "grades1.json")["flags"]
+    assert r["grades"] == sha(folder / "grades1.json")
+    for (_, _, bad), b in zip(flags, s["b"], strict=True):
+        assert bad or not b.any()
+    n_wrong = s["n"] - sum(w.numel() for w in s["pos"] if w.any())
+    packet(k, r["rows"], "self_only", s["b"], max(n_wrong, 40000), lr=r["lr"])
 
 
 def packet(k, rows, arm, adv, denom, step=1, lr=1e-5):
@@ -285,12 +315,21 @@ if __name__ == "__main__":
     initial = parser.add_mutually_exclusive_group()
     initial.add_argument("--filter-first", action="store_true")
     initial.add_argument("--project-first", action="store_true")
+    initial.add_argument("--add-first", action="store_true")
+    initial.add_argument("--self-only-first", action="store_true")
     args = parser.parse_args()
     torch.set_num_threads(2)
     for key in args.keys:
-        if args.filter_first or args.project_first:
+        if args.filter_first or args.project_first or args.add_first or args.self_only_first:
             if args.arm:
                 parser.error("First-batch options cannot take --arm")
-            (prepare_filter if args.filter_first else prepare_projection)(key)
+            if args.self_only_first:
+                prepare_self_only(key)
+            elif args.add_first:
+                prepare_additive(key)
+            elif args.filter_first:
+                prepare_filter(key)
+            else:
+                prepare_projection(key)
         else:
             prepare(key, args.arm)

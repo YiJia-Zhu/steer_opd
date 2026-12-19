@@ -169,3 +169,10 @@ def test_global_projection_preserves_support_not_each_layer(wrong):
     torch.testing.assert_close(actual, expected)
     assert (actual @ p) >= (p @ p)/2 - 1.e-6
     assert stats["after_K"] == pytest.approx(max(1, float(1 + p@w/(p@p))))
+
+
+def test_additive_only_changes_the_mixed_wrong_samples():
+    from v77_stage import add_negative
+    observed = torch.tensor([.5, 3., -3., 0., 1.5])
+    reward = torch.tensor([.5, -1.5, -1.5, 0., 0.])
+    assert torch.equal(add_negative([observed], [reward])[0], torch.tensor([.5, 1.5, -4.5, 0., 1.5]))
