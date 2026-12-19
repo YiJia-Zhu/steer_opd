@@ -220,3 +220,17 @@ def test_topd_future_excludes_self_and_normalizes_by_question():
     assert out[0][1] == 0. and not out[1].any() and not out[-1].any()
     with pytest.raises(ValueError):
         topd(scores, masks[1:], ["a", "b", "a"])
+
+
+def test_proximal_control_keeps_zero_masks_and_positive_group_rewards():
+    from v77_topd import positive_proximal
+
+    p = torch.full((4,), 1.5)
+    a = torch.tensor([0., -100., -1e-6, 1e-6])
+    empty = torch.zeros_like(p)
+    pos, wrong, invalid = positive_proximal([p, empty, empty], [empty, a, empty])
+    assert torch.equal(p, pos) and wrong[0] == 0. and not invalid.any()
+    assert wrong[1].item() == pytest.approx(np.log(.9)/.1)
+    torch.testing.assert_close(wrong[2:], a[2:], atol=1e-11, rtol=1e-6)
+    with pytest.raises(ValueError):
+        positive_proximal([p], [a])

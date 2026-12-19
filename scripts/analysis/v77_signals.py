@@ -61,7 +61,11 @@ def materialize(k, arm=None):
         scored = distillation_loss(plan, s, torch.tensor(tt[j]), response_mask=response)
         vanilla.append(scored.advantages)
         n_vanilla += scored.valid_tokens
-        if r["sv_student_negative"] and arm not in ("vanilla", "topd"):
+        if arm == "proximal":
+            assert r["sv_student_negative"] and not student_rows[j]["ref"]
+            a.append(scored.advantages)
+            n += scored.valid_tokens
+        elif r["sv_student_negative"] and arm not in ("vanilla", "topd"):
             assert student_rows[j]["ref"] and len(ss[j]["ref"]) == len(y)
             ref = torch.tensor(ss[j]["ref"])
             delta = (_span_means(plan, ref, "student", empty.clone())
@@ -72,6 +76,10 @@ def materialize(k, arm=None):
         else:
             a.append(empty)
             b.append(empty)
+    if arm == "proximal":
+        from v77_topd import positive_proximal
+        packet(k, rows, arm, positive_proximal(pos, a), max(n, 40000), step=step)
+        return
     if arm == "topd":
         from v77_topd import topd
         assert len(masks) == len(rows) and sum(int(m.sum()) for m in masks) == n_vanilla

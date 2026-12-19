@@ -67,6 +67,30 @@ def first_masks(k, rows):
     return masks
 
 
+def positive_proximal(positive, wrong):
+    """Apply Eq. 5 only to errors. Match the OPD slope at zero against GRPO."""
+    weights = []
+    for p, a in zip(positive, wrong, strict=True):
+        if p.shape != a.shape or (p < 0).any() or (p.any() and a.any()):
+            raise ValueError("Require disjoint positive rewards and wrong-answer scores")
+        f = (proximal(a.double()) / .1).to(a.dtype)
+        weights.append(p + f.masked_fill(a == 0., 0.))
+    return weights
+
+
+def prepare_proximal(k):
+    folder = BASE / k
+    v = torch.load(folder / "vanilla/step1.pt", map_location="cpu", weights_only=True)
+    r = torch.load(folder / "reverse/step1.pt", map_location="cpu", weights_only=True)
+    s = torch.load(folder / "signals.pt", map_location="cpu", weights_only=True)
+    assert v["rows"] == r["rows"] and v["grades"] == r["grades"] == sha(folder / "grades1.json")
+    assert max(s["n"], 40000) == r["denominator"]
+    flags = read(folder / "grades1.json")["flags"]
+    for (_, good, bad), x, a, p in zip(flags, v["weights"], s["a"], s["pos"], strict=True):
+        assert (good or not p.any()) and (torch.equal(a, x) if bad else not a.any())
+    packet(k, v["rows"], "proximal", positive_proximal(s["pos"], s["a"]), r["denominator"], lr=v["lr"])
+
+
 def diagnose(k, write_packet=False):
     folder = BASE / k
     source = folder / "vanilla/step1.pt"
@@ -134,10 +158,15 @@ def natural_forks():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("keys", nargs="+", choices=MODELS)
-    parser.add_argument("--prepare", action="store_true")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--prepare", action="store_true")
+    action.add_argument("--proximal", action="store_true")
     args = parser.parse_args()
     torch.set_num_threads(2)
     activate_verl()
     save(BASE / "topd_forks.json", natural_forks())
     for key in args.keys:
-        diagnose(key, args.prepare)
+        if args.proximal:
+            prepare_proximal(key)
+        else:
+            diagnose(key, args.prepare)

@@ -295,7 +295,7 @@ def scoring(k, rows, tok, gold, arm=None):
     target = BASE / k / arm if arm else BASE / k
     student, teacher = ByteLevelCodec(tok), ByteLevelCodec(tokenizer(TEACHER))
     refs, t, s = {}, {}, {}
-    if arm not in ("vanilla", "credit", "topd"):
+    if arm not in ("vanilla", "credit", "topd", "proximal"):
         meta = solution_manifest("data/opd/dapo_tpass_splits_manifest_v1.json")
         plan = dict(solution_cache=meta, input_data_dir=meta["output_dir"],
                     assets=dict(model_content_ids=dict(teacher=meta["teacher_model_content_id"])),
