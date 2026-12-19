@@ -8,7 +8,9 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/analysis"))
 from v77_annotations import calculations, digit_offset, sibling, layout
-from v77_positions import FIELDS, classify, controls, pair_stats, pool
+from v77_positions import FIELDS, OUT, STEM, classify, controls, pair_stats, pool, read
+from v77_forks import verified
+from v77_fork_scores import summarize as summarize_forks
 
 
 def test_integer_chain_labels_are_local_and_signed():
@@ -85,3 +87,33 @@ def test_grouped_classifier_keeps_shared_references_out_of_neighbors():
     stats = classify({"m": model})
     assert stats["ab"] == 1 and stats["p"] == 0.5
     assert stats["ab_minus_au"]["interval"] == [0, 0]
+
+
+def test_fork_labels_require_local_corrections_or_preserved_content():
+    c = dict(label="error", kind="calculation", detail="40")
+    assert verified("deepseek", c, " = 4", "4.", "0.")
+    assert not verified("deepseek", c, " = 4", "4.", "8.")
+    assert not verified("deepseek", c, " = 4", "4.", "0.01")
+    c = dict(label="style")
+    assert verified("qwen", c, "", " **a rational number** here", " a rational number here")
+    assert not verified("qwen", c, "", " **a rational number** here", " an irrational number here")
+
+
+def test_published_natural_summary_preserves_fork_denominators():
+    points = read(OUT / (STEM + ".json"))
+    assert tuple(points["fields"]) == FIELDS
+    assert sum(m["wrong"] for m in points["models"].values()) == 202
+    assert points["aggregate"]["error"]["pairs"] == 44
+    assert points["aggregate"]["error"]["questions"] == 17
+    assert points["fusion"]["mask_hits"] == {"style": 30, "error": 0}
+    forks = read(OUT / "fig_v77_natural_forks.json")
+    stats = summarize_forks(forks["records"])
+    assert stats == forks["stats"]
+    assert stats["error_coverage"]["all"]["verified"] == [12, 17, 18]
+    assert stats["style_coverage"]["all"]["verified"] == [1, 1, 2]
+    assert (stats["error"]["b"]["positive"], stats["error"]["b"]["equal"]) == (10, 2)
+    assert stats["style"]["n"] == 7
+    assert len([r for r in forks["records"] if r["origin"] == "resample"]) == 95
+    for r in forks["records"]:
+        assert set(r["verified"]) <= set(r["different"])
+        assert r["aligned"] == bool(r["verified"])

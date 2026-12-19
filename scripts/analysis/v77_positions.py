@@ -177,7 +177,7 @@ def controls(points, target, caliper=0.05):
     return matched
 
 
-def pair_stats(pairs):
+def pair_stats(pairs, tolerance=0.0):
     """Each question gets one vote across all its pairs, regardless of length."""
     if not pairs:
         return dict(n=0, questions=0)
@@ -195,7 +195,11 @@ def pair_stats(pairs):
         for q, group in grouped.items():
             if group[0][0][k] is None:
                 continue
-            rates[str(q)] = float(np.mean([(x[k] < y[k]) + 0.5 * (x[k] == y[k]) for x, y in group]))
+            rates[str(q)] = float(
+                np.mean(
+                    [(y[k] - x[k] > tolerance) + 0.5 * (abs(y[k] - x[k]) <= tolerance) for x, y in group]
+                )
+            )
         result[k] = rates
     return result
 
@@ -220,6 +224,7 @@ def summarize(model):
     tests["single"] = pair_stats(controls([r for r in rows if r["width"] == 1], "error"))
     tests["within_row"] = pair_stats([(x, y) for x, y in controls(rows, "error") if x["row"] == y["row"]])
     tests["arithmetic"] = pair_stats(controls([r for r in rows if r["kind"] != "review"], "error"))
+    tests["near_ties"] = pair_stats(controls(rows, "error"), tolerance=0.1)
     return dict(groups=counts, matched=tests, origins=dict(Counter(r["kind"] for r in rows)))
 
 
