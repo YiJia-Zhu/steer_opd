@@ -68,15 +68,24 @@ def summary(rows, kind):
     return stats
 
 
-def grade(k, arm, kind):
+def repeat_inputs(k):
+    original = read(BASE / k / "eval.json")
+    shifted = [[p, seed + 4] for p, seed in original["inputs"]]
+    assert len(shifted) == 620 and {s for _, s in shifted} == set(range(46, 50))
+    save(BASE / k / "repeat46/eval.json", dict(original, inputs=shifted))
+
+
+def grade(k, arm, kind, *, repeat=False):
     from eval_quick_suite import load_benchmark_rows
 
-    base = BASE / k
+    if repeat and kind != "eval":
+        raise ValueError("Only the external test uses an additional seed block")
+    base = BASE / k / "repeat46" if repeat else BASE / k
     folder = base / arm
     target = folder / (kind + "_grades.json")
     source = folder / (kind + ".json")
     inputs = read(base / (kind + ".json"))["inputs"]
-    orig = arm == "initial" and kind == "eval" and not source.exists()
+    orig = not repeat and arm == "initial" and kind == "eval" and not source.exists()
     if orig:
         source = initial_source(k)
     if target.exists():
@@ -94,8 +103,13 @@ def grade(k, arm, kind):
             assert data["model"] in accepted_ids(k)
         else:
             step = 1 if kind == "pilot" else 2
-            info = bound(folder / f"step{step}.pt", folder / f"update{step}.json")
+            training = BASE / k / arm
+            info = bound(training / f"step{step}.pt", training / f"update{step}.json")
             assert info["step"] == step and info["arm"] == arm and info["updated_model"] == data["model"]
+        if repeat:
+            baseline = read(BASE / k / ("initial_local" if arm == "initial" else arm) / "eval.json")
+            for field in ("model", "sampling", "repetition", "fraction", "worker"):
+                assert baseline[field] == data[field]
         rows = data["rows"]
     if kind == "pilot":
         qs = [q for q in reserve_questions()[:32] for _ in range(4)]
@@ -110,7 +124,7 @@ def grade(k, arm, kind):
             strict = passed = reason == "stop" and graded_correct(text, str(q["answer"]))
             name = q["id"]
         else:
-            assert seed == 42 + q["sample_index"]
+            assert seed == (46 if repeat else 42) + q["sample_index"]
             name = q["question_id"]
             if orig:
                 assert raw[i]["sample_id"] == q["sample_id"] and raw[i]["question_id"] == name
@@ -149,20 +163,27 @@ if __name__ == "__main__":
     p.add_argument("kind", choices=["pilot", "eval", "regrade"])
     p.add_argument("keys", nargs="+", choices=MODELS)
     p.add_argument("--arms", nargs="+", default=["initial", "vanilla", "grpo", "sensitivity"])
+    p.add_argument("--repeat46", action="store_true")
     args = p.parse_args()
+    if args.repeat46 and args.kind != "eval":
+        p.error("--repeat46 is for the additional external evaluation only")
     activate_verl()
     for key in args.keys:
         if args.kind == "regrade":
             regrade_initial(key)
             continue
+        base = BASE / key
+        if args.repeat46:
+            repeat_inputs(key)
+            base = base / "repeat46"
         reports = {}
         for arm in args.arms:
-            if not (BASE / key / arm / (args.kind + ".json")).is_file() and not (arm == "initial" and args.kind == "eval"):
+            if not (base / arm / (args.kind + ".json")).is_file() and not (not args.repeat46 and arm == "initial" and args.kind == "eval"):
                 continue
-            out = reports[arm] = grade(key, arm, args.kind)
+            out = reports[arm] = grade(key, arm, args.kind, repeat=args.repeat46)
             print(key, arm, out["stats"], flush=True)
             for ref in ["initial", "initial186", "vanilla", "grpo"]:
                 if ref in reports and ref != arm:
                     vals = {f: compare(out["rows"], reports[ref]["rows"], args.kind, f) for f in ("correct", "strict")}
-                    save(BASE / key / arm / (args.kind + "_vs_" + ref + ".json"), vals)
+                    save(base / arm / (args.kind + "_vs_" + ref + ".json"), vals)
                     print("vs", ref, vals["correct"], flush=True)

@@ -282,3 +282,17 @@ def test_gate_checks_native_rewards_then_recomputes_the_entire_update(direction)
     weight = 1. if direction > 0 else -.5
     target = torch.tensor([[2.+weight*direction, weight]])/(9 if direction > 0 else 5)
     torch.testing.assert_close(model.weight.grad, target)
+
+
+def test_confirmation_seed_block_is_separate_and_uses_same_prompts(monkeypatch, tmp_path):
+    import v77_eval
+
+    monkeypatch.setattr(v77_eval, "BASE", tmp_path)
+    original = {"mode": "generate", "inputs": [[[i], 42 + (i % 4 if i >= 500 else 0)] for i in range(620)]}
+    save(tmp_path / "student/eval.json", original)
+    v77_eval.repeat_inputs("student")
+    shifted = v77_eval.read(tmp_path / "student/repeat46/eval.json")
+    assert v77_eval.read(tmp_path / "student/eval.json") == original
+    assert shifted["inputs"] == [[p, seed + 4] for p, seed in original["inputs"]]
+    with pytest.raises(ValueError):
+        v77_eval.grade("student", "initial", "pilot", repeat=True)
