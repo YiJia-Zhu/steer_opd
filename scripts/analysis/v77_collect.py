@@ -49,6 +49,48 @@ def rollout(path, model, inputs):
     return dict(rows=rows, params=params)
 
 
+def fork(path, model, inputs):
+    """Sample actual short continuations without the solution or original suffix."""
+    from rt_core.gen_policy import student_sampling, vllm_repetition_detection
+    from vllm import LLM, SamplingParams
+
+    settings = [student_sampling(), dict(temperature=1.0, top_p=1.0, top_k=-1, presence_penalty=0.0)]
+    engine = LLM(
+        model=str(model),
+        dtype="bfloat16",
+        generation_config="vllm",
+        seed=42,
+        enforce_eager=True,
+        max_model_len=17408,
+        max_num_seqs=128,
+        enable_prefix_caching=True,
+        gpu_memory_utilization=0.88,
+        enable_chunked_prefill=True,
+        max_num_batched_tokens=16384,
+    )
+    requests, params = [], []
+    for i, prefix in enumerate(inputs):
+        assert len(prefix) + 24 <= 17408
+        for regime, config in enumerate(settings):
+            for j in range(8):
+                requests.append(dict(prompt_token_ids=prefix))
+                params.append(
+                    SamplingParams(
+                        **config,
+                        max_tokens=24,
+                        seed=14000 + 16 * i + 8 * regime + j,
+                        detokenize=False,
+                        repetition_detection=vllm_repetition_detection(),
+                    )
+                )
+    rows = []
+    for p, reply in zip(requests, engine.generate(requests, params), strict=True):
+        assert reply.prompt_token_ids == p["prompt_token_ids"]
+        (out,) = reply.outputs
+        rows.append(list(out.token_ids))
+    return dict(rows=[rows[i : i + 16] for i in range(0, len(rows), 16)], settings=settings)
+
+
 def student(path, model, inputs):
     import torch
     from transformers import AutoModelForCausalLM
@@ -100,6 +142,7 @@ def teacher(path, model, inputs):
         enforce_eager=True,
         max_model_len=49152,
         enable_flashinfer_autotune=False,
+        moe_backend="triton",
         generation_config="vllm",
         max_num_seqs=8,
         max_num_batched_tokens=8192,
@@ -141,7 +184,7 @@ def main():
     from rt_core.ckpt_hash import checkpoint_content_id
 
     identity = checkpoint_content_id(args.model)
-    result = {"rollout": rollout, "student": student, "teacher": teacher}[job["mode"]](
+    result = {"rollout": rollout, "student": student, "teacher": teacher, "fork": fork}[job["mode"]](
         args.task, args.model, job["inputs"]
     )
     result["model"] = identity

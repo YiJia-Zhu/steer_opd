@@ -71,12 +71,16 @@ def texts(key):
     qs = read(TRAIN)[:32]
     idmap = {q["id"]: j for j, q in enumerate(qs)}
     if key in ARCHIVE:
+        import numpy as np
+
         batch = ARCHIVE[key]
         outcomes = read(batch / "outcomes.json")["rows"]
         rows = []
-        for i, (r, o) in enumerate(zip(gather(batch), outcomes, strict=True)):
+        with np.load(next(batch.glob("*.npz"))) as z:
+            ps = np.split(z["source_prompt_token_ids"], z["source_prompt_token_ids_offsets"][1:-1])
+        for i, (r, o, p) in enumerate(zip(gather(batch), outcomes, ps, strict=True)):
             assert r["student_sha256"] == o["sha256"] and r["question_id"] == o["q"]
-            assert list(prompt_ids(tok, r["question"], False)) == r["prompt_token_ids"]
+            assert list(prompt_ids(tok, r["question"], False)) == p.tolist()
             rows.append(dict(i=i, q=idmap[o["q"]], y=r["token_ids"], normal=o["eos"], ok=o["correct"]))
     else:
         from steer_opd.training.verl_entry import activate_verl
@@ -207,7 +211,7 @@ def annotate(key):
         save(DEST / f"{key}_teacher.json", dict(mode="teacher", inputs=teacher))
 
 
-def tasks(key):
+def tasks(key, *, include_archived=False):
     from steer_opd.math_data import prompt_ids
     from steer_opd.training.verl_entry import activate_verl
 
@@ -261,7 +265,7 @@ def tasks(key):
     pairing = rotate_blocks(refs, tok)
     ix = {q["id"]: i for i, q in enumerate(qs)}
     save(DEST / f"{key}_refs.json", {ix[q]: [v[0], ix.get(pairing.get(q))] for q, v in refs.items()})
-    if key in ARCHIVE:
+    if key in ARCHIVE and not include_archived:
         return
     for name, rule in [("same", "solution_reverse"), ("shuffled", "solution_control")]:
         prepared, stats = build_solution_inputs(rows, tok, gold, fallback, 4, rule=rule)
@@ -275,11 +279,25 @@ def tasks(key):
     save(DEST / f"{key}_student.json", dict(mode="student", inputs=inputs))
 
 
+def joint_teacher():
+    inputs = {}
+    for key in ("deepseek", "olmo"):
+        job = read(DEST / f"{key}_teacher.json")
+        for idx, row in job["inputs"].items():
+            assert len(row["p"]) + len(row["y"]) + 1 <= 49152
+            inputs[f"{key}_{idx}"] = row
+    save(DEST / "joint_teacher.json", dict(mode="teacher", inputs=inputs))
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("stage")
-    p.add_argument("keys", nargs="+", choices=MODELS)
+    p.add_argument("keys", nargs="*")
     args = p.parse_args()
+    if args.stage == "joint_teacher":
+        return joint_teacher()
+    if not args.keys or set(args.keys) - set(MODELS):
+        p.error("Specify at least one valid model key")
     for key in args.keys:
         {"prompts": prompts, "texts": texts, "annotate": annotate, "tasks": tasks}[args.stage](key)
 
