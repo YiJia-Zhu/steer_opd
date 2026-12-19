@@ -117,8 +117,10 @@ def student(path, model, inputs):
                 assert x.size(1) <= m.config.max_position_embeddings
                 h = m.model(input_ids=x, use_cache=False).last_hidden_state[0, len(p) - 1 : -1]
                 ids = torch.tensor(rec["positions"], device="cuda")
+                # Granite's native causal LM divides by 10 before computing probabilities.
+                logits = m.lm_head(h[ids]) / getattr(m.config, "logits_scaling", 1.0)
                 values = -torch.nn.functional.cross_entropy(
-                    m.lm_head(h[ids]).float(), x[0, len(p) + ids], reduction="none"
+                    logits.float(), x[0, len(p) + ids], reduction="none"
                 )
                 assert torch.isfinite(values).all()
                 scores[i][name] = values.tolist()
