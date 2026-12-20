@@ -32,7 +32,8 @@ def materialize(k, arm=None):
     expected = {str(i) for i, r in enumerate(rows) if arm in ALL_ROWS or r["sv_student_negative"]}
     if arm in v77_policy.ARMS:
         reward, reward_denom = rewards(rows)
-        expected = {str(i) for i, g in enumerate(reward) if g.any()}
+        expected = {str(i) for i, g in enumerate(reward)
+                    if v77_policy.selected(arm, g.any(), rows[i]["sv_student_negative"])}
     if arm in ("credit", "graded", "gate"):
         reward, reward_denom = rewards(rows)
         expected = {str(i) for i, g in enumerate(reward)
@@ -53,7 +54,7 @@ def materialize(k, arm=None):
         plan = training_alignment(y, student, teacher, sampled_stop_id=r.get("sampled_stop_id"))
         assert student_rows[j]["p"] == r["prompt_token_ids"] and student_rows[j]["y"] == y
         assert teacher_rows[j]["y"] == plan["native_response_ids"]["teacher"]
-        assert teacher_rows[j]["p"] == list(prompt_ids(teacher.tokenizer, r["question"], False))
+        assert teacher_rows[j]["p"] == list(prompt_ids(teacher.tokenizer, r["question"], arm in v77_policy.THINK))
         keep = repetitive_suffix_keep_length(y, student.eos, sampled_stop_id=r.get("sampled_stop_id"))
         s = torch.tensor(ss[j]["p"])
         response = torch.arange(len(y)) < keep
@@ -86,7 +87,7 @@ def materialize(k, arm=None):
     if arm in v77_policy.ARMS:
         flags = read(folder / "grades2.json")["flags"]
         weights, denominator = v77_policy.credit(arm, flags, vanilla)
-        assert denominator == reward_denom
+        assert denominator >= reward_denom
         packet(k, rows, arm, weights, denominator, step=step)
         return
     if arm == "gate":

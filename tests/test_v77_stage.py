@@ -65,6 +65,47 @@ def test_odds_recovers_group_reward_and_protects_terminal_and_invalid_slots():
         assert not torch.cat(flat).any()
 
 
+def test_difficulty_credit_matches_closed_form_and_uses_all_wrong_groups():
+    from v77_policy import credit
+
+    flags = [(q, i < q, i >= q) for q in range(5) for i in range(4)]
+    score = torch.tensor([-4., 0., 1., 3.])
+    w, denom = credit("difficulty", flags, [score]*len(flags))
+    assert denom == 40000
+    for (k, good, _), target in zip(flags, w, strict=True):
+        reward = 2*(int(good) - k/4)
+        torch.testing.assert_close(target[:-1], reward + (1-k/4)*2*torch.tanh(score[:-1]/2))
+        assert target[-1] == reward
+    assert w[0].any() and not w[-1].any()
+
+
+def test_deliberate_changes_only_teacher_context(monkeypatch, tmp_path):
+    import v77_policy as policy
+    import v77_stage as stage
+    import steer_opd.training.losses as losses
+    from types import SimpleNamespace
+
+    flags = [("a", True, False), ("a", False, False)] + [("a", False, True)]*2 + [("b", False, True)]*4
+    rows = [dict(question_id=q, question=q, token_ids=[1, 2], prompt_token_ids=[3],
+                 sv_student_positive=good, sv_student_negative=bad) for q, good, bad in flags]
+    monkeypatch.setattr(stage, "BASE", tmp_path)
+    monkeypatch.setattr(stage, "ByteLevelCodec", lambda tok: SimpleNamespace(tokenizer=tok))
+    monkeypatch.setattr(stage, "tokenizer", lambda name: name)
+    monkeypatch.setattr(stage, "prompt_ids", lambda t, q, think: [int(think)])
+    monkeypatch.setattr(losses, "training_alignment",
+                        lambda *a, **kw: {"native_response_ids": {"teacher": [5, 6]}})
+    packets = []
+    for arm in ("difficulty", "deliberate"):
+        stage.scoring("qwen", rows, "original", {}, arm)
+        folder = tmp_path / "qwen" / arm
+        s, t = [stage.read(folder / f"{name}.json")["inputs"] for name in ("student", "teacher")]
+        assert set(s) == set(t) == set(map(str, [0, 2, 3, 4, 5, 6, 7]))
+        assert all(r == dict(p=[3], y=[1, 2], ref=None) for r in s.values())
+        assert all(r == dict(p=[int(arm == "deliberate")], y=[5, 6]) for r in t.values())
+        packets.append(policy.credit(arm, flags, [torch.tensor([.1, -.4])]*len(flags)))
+    torch.testing.assert_close(*packets)
+
+
 def test_g1_masks_invalid_keeps_four_slots_and_groups_by_id():
     flags = [("a", 1, 0), ("b", 0, 1), ("a", 0, 1), ("b", 0, 0),
              ("a", 0, 0), ("b", 0, 1), ("b", 0, 1), ("a", 0, 1)]

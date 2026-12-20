@@ -385,7 +385,7 @@ def scoring(k, rows, tok, gold, arm=None):
         reward, _ = rewards(rows)
     for i, r in enumerate(rows):
         if arm in v77_policy.ARMS:
-            if not reward[i].any():
+            if not v77_policy.selected(arm, reward[i].any(), r["sv_student_negative"]):
                 continue
         elif arm in ("credit", "graded", "gate"):
             if not (reward[i][0] > 0 or (arm in ("graded", "gate") and r["sv_student_negative"])):
@@ -394,7 +394,7 @@ def scoring(k, rows, tok, gold, arm=None):
             continue
         y = r["token_ids"]
         plan = training_alignment(y, student, teacher, sampled_stop_id=r.get("sampled_stop_id"))
-        p = list(prompt_ids(teacher.tokenizer, r["question"], False))
+        p = list(prompt_ids(teacher.tokenizer, r["question"], arm in v77_policy.THINK))
         ids = plan["native_response_ids"]["teacher"]
         assert ids and len(p) + len(ids) + 1 <= 49152
         t[str(i)] = dict(p=p, y=ids)
