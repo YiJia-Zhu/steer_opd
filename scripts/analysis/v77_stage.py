@@ -27,7 +27,8 @@ GRID = {"sensitivity": ("exp", "sum"), **{
     if (style, merge) != ("exp", "sum")
 }}
 MIX_GRID = {f"{style}_sum": (style, "sum") for style in ("med", "exp", "instant", "consensus")}
-BRANCH_RULES = {**GRID, **MIX_GRID}
+CONSENSUS_MERGES = {f"consensus_{merge}": ("consensus", merge) for merge in ("project", "balance", "both")}
+BRANCH_RULES = {**GRID, **MIX_GRID, **CONSENSUS_MERGES}
 
 
 def sha(path):
@@ -134,7 +135,7 @@ def rewards(rows, *, positive_only=False):
 
 
 def fuse(method, a, b):
-    if method in MIX_GRID and MIX_GRID[method][0] in ("instant", "consensus"):
+    if method in BRANCH_RULES and BRANCH_RULES[method][0] in ("instant", "consensus"):
         # Mix scores in probability space. For consensus the base is the
         # per-action median, not a normalized distribution over the vocabulary.
         base = torch.zeros_like(a) if method == "instant_sum" else fuse("med_sum", a, b)
@@ -162,7 +163,7 @@ def prepare_grid(k, panel=GRID):
         if name not in BRANCH_RULES:
             raise ValueError(name)
         w = [p + fuse(name, a, b) for p, a, b in zip(sig["pos"], sig["a"], sig["b"], strict=True)]
-        if name in MIX_GRID:
+        if name in MIX_GRID or name in CONSENSUS_MERGES:
             flags = read(folder / "grades1.json")["flags"]
             for (_, good, bad), p, x, y, z in zip(flags, sig["pos"], sig["a"], sig["b"], w, strict=True):
                 assert good or not p.any()
@@ -477,6 +478,7 @@ if __name__ == "__main__":
     initial.add_argument("--filter-first", action="store_true")
     initial.add_argument("--grid-first", action="store_true")
     initial.add_argument("--mix-first", action="store_true")
+    initial.add_argument("--consensus-merge-first", choices=CONSENSUS_MERGES)
     initial.add_argument("--project-first", action="store_true")
     initial.add_argument("--add-first", action="store_true")
     initial.add_argument("--self-only-first", action="store_true")
@@ -495,6 +497,10 @@ if __name__ == "__main__":
             if args.arm:
                 parser.error("First-batch options cannot take --arm")
             prepare_credit_med(key)
+        elif args.consensus_merge_first:
+            if args.arm:
+                parser.error("First-batch options cannot take --arm")
+            prepare_grid(key, [args.consensus_merge_first])
         elif args.grid_first or args.mix_first:
             if args.arm:
                 parser.error("First-batch options cannot take --arm")

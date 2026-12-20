@@ -303,7 +303,7 @@ def test_grid_has_two_token_rules_and_four_gradient_rules():
 
 
 def test_immediate_teacher_mixtures_use_the_requested_scale_and_preserve_masks():
-    from v77_stage import MIX_GRID
+    from v77_stage import CONSENSUS_MERGES, MIX_GRID
     from v77_topd import proximal
 
     assert set(MIX_GRID) == {"med_sum", "exp_sum", "instant_sum", "consensus_sum"}
@@ -322,6 +322,8 @@ def test_immediate_teacher_mixtures_use_the_requested_scale_and_preserve_masks()
         x = fuse(name, a, b)
         assert torch.isfinite(x).all() and x[5] == 0 and (x*a >= 0).all() and (x.abs() <= a.abs()).all()
     assert torch.equal(fuse("exp_sum", a, b), fuse("sensitivity", a, b))
+    for name in CONSENSUS_MERGES:
+        assert torch.equal(fuse(name, a, b), consensus)
 
 
 def test_grid_audit_checks_both_the_intervention_and_actual_gradient_norm():

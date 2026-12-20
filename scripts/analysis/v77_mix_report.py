@@ -86,6 +86,6 @@ if __name__ == "__main__":
     if args.csv:
         with args.csv.open("w", newline="") as f:
             fields = list(dict.fromkeys(k for row in result for k in row))
-            writer = csv.DictWriter(f, fields)
+            writer = csv.DictWriter(f, fields, lineterminator="\n")
             writer.writeheader()
             writer.writerows(result)
