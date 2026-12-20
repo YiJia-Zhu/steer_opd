@@ -54,16 +54,32 @@ def gradient_products(model, positive):
     return pp, pw, ww
 
 
-def project_wrong(model, positive):
-    """Replace W in p.grad by P + W - min(0, <P,W> / ||P||²) P, globally."""
-    pp, pw, ww = gradient_products(model, positive)
-    conflict = min(0., pw / pp) if pp else 0.
+def fusion_geometry(pp, pw, ww, merge):
+    """Return the global mixing coefficients from the Gram matrix before clipping."""
+    if merge not in ("sum", "project", "balance", "both"):
+        raise ValueError(merge)
+    if not all(map(math.isfinite, (pp, pw, ww))) or min(pp, ww) < 0 or pw*pw > pp*ww*(1+1e-8):
+        raise ValueError("Invalid branch Gram matrix")
+    shift = max(0., -pw/pp) if pp and merge in ("project", "both") else 0.
+    # Projection precedes capping. When P is absent, keep W intact.
+    residual = max(0., ww + shift*pw)
+    scale = (pp/residual)**.5 if pp and residual > pp and merge in ("balance", "both") else 1.
+    return dict(merge=merge, positive_norm=pp**.5, wrong_norm=ww**.5, inner=pw,
+                ratio=(ww/pp)**.5 if pp else None, cosine=pw/(pp*ww)**.5 if pp and ww else None,
+                correction=shift, scale=scale, after_ratio=scale*(residual/pp)**.5 if pp else None,
+                before_K=1.+pw/pp if pp else None, after_K=1.+scale*(pw/pp+shift) if pp else None)
+
+
+def project_wrong(model, positive, merge="project"):
+    """Combine P and W globally, with optional unilateral projection and norm cap."""
+    stats = fusion_geometry(*gradient_products(model, positive), merge)
+    scale, shift = stats["scale"], stats["correction"]
     for name, p in model.named_parameters():
         for a, b in zip(positive[name].flatten().split(1 << 21), p.grad.view(-1).split(1 << 21), strict=True):
-            b.add_(a.to(b.device), alpha=1. - conflict)
-    return dict(positive_norm=pp**.5, wrong_norm=ww**.5, ratio=(ww/pp)**.5 if pp else None,
-                cosine=pw/(pp*ww)**.5 if pp and ww else None, correction=-conflict,
-                before_K=1.+pw/pp if pp else None, after_K=1.+pw/pp-conflict if pp else None)
+            if scale != 1.:
+                b.mul_(scale)
+            b.add_(a.to(b.device), alpha=1. + scale*shift)
+    return stats
 
 
 def projected_backward(model, task, backward):
@@ -79,7 +95,7 @@ def projected_backward(model, task, backward):
     gradient = {n: p.grad.detach().to("cpu", copy=True) for n, p in model.named_parameters()}
     model.zero_grad(set_to_none=True)
     backward(model, *zip(*neg), task["denominator"])
-    return project_wrong(model, gradient)
+    return project_wrong(model, gradient, task.get("merge", "project"))
 
 
 def gated_backward(model, task, backward):
@@ -152,7 +168,9 @@ def update(task, path, dest, fraction, checkpoint_content_id):
     if task["arm"] == "gate":
         extra["gate"] = gated_backward(model, task, backward)
         print("gate", extra["gate"], flush=True)
-    elif task["arm"] == "pcgrad":
+    elif "merge" in task or task["arm"] == "pcgrad":
+        if "merge" in task and task["arm"] != task["style"] + "_" + task["merge"]:
+            raise ValueError("Wrong grid rule")
         extra["projection"] = projected_backward(model, task, backward)
         print("projection", extra["projection"], flush=True)
     else:

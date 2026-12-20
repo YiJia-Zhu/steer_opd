@@ -198,6 +198,39 @@ def test_incremental_filter_keeps_nonnegative_and_invalid_paths():
         filter_only(flags, vanilla, [zero] * 3, [zero, ref, zero])
 
 
+def test_grid_has_two_token_rules_and_four_gradient_rules():
+    from v77_stage import GRID
+
+    x = torch.tensor([2., -2., 2., -2., 4., -4., 0.])
+    y = torch.tensor([3., -3., -1., 1., 2., -2., 7.])
+    assert len(GRID) == len(set(GRID.values())) == 8
+    for arm, (style, _) in GRID.items():
+        expected = (torch.stack((x, y, torch.zeros_like(x))).median(dim=0).values
+                    if style == "med" else x*(1-torch.exp(-y.abs())))
+        torch.testing.assert_close(fuse(arm, x, y), expected)
+
+
+@pytest.mark.parametrize("merge", ["sum", "project", "balance", "both"])
+@pytest.mark.parametrize("wrong", [[-4., 3., 0.], [0., 0., 0.], [1., 3., 0.], [-4., 0., 0.]])
+def test_grid_global_fusion_matches_vectors(merge, wrong):
+    from v77_train import project_wrong, fusion_geometry
+
+    model = torch.nn.Linear(2, 1)
+    p = torch.tensor([2., 0., 0.])
+    w = torch.tensor(wrong)
+    model.weight.grad = w[:2].clone().reshape(1, 2)
+    model.bias.grad = w[2:].clone()
+    stats = project_wrong(model, {"weight": p[:2].reshape(1, 2), "bias": p[2:]}, merge)
+    if merge in ("project", "both"):
+        w = w - min(0., float((w @ p)/(p @ p))) * p
+    if merge in ("balance", "both") and w.norm() > p.norm():
+        w = w * p.norm()/w.norm()
+    result = torch.cat([param.grad.flatten() for param in model.parameters()])
+    torch.testing.assert_close(result, p + w)
+    assert stats["after_ratio"] == pytest.approx(float(w.norm()/p.norm()))
+    assert fusion_geometry(0., 0., 9., merge)["scale"] == 1.
+
+
 @pytest.mark.parametrize("wrong", [[-3., 1., 2.], [3., -1., 2.], [0., 0., 0.]])
 def test_global_projection_preserves_support_not_each_layer(wrong):
     from v77_train import projected_backward

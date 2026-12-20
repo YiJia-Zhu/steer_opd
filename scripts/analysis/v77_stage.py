@@ -20,6 +20,11 @@ BASE = CACHE / "v77"
 TEACHER = "Qwen3.5-35B-A3B"
 TOPD_ARMS = ("topd", "anchored")
 ALL_ROWS = (None, "vanilla", "filtered", *TOPD_ARMS)
+GRID = {"sensitivity": ("exp", "sum"), **{
+    f"{style}_{merge}": (style, merge)
+    for style in ("med", "exp") for merge in ("sum", "project", "balance", "both")
+    if (style, merge) != ("exp", "sum")
+}}
 
 
 def sha(path):
@@ -126,13 +131,27 @@ def rewards(rows, *, positive_only=False):
 
 
 def fuse(method, a, b):
-    if method == "sensitivity":
+    if method in GRID and GRID[method][0] == "med":
+        return torch.minimum(a.clamp_min(0), b.clamp_min(0)) + torch.maximum(a.clamp_max(0), b.clamp_max(0))
+    if method in GRID:
         return -torch.expm1(-b.abs()) * a
     if method in ("reverse", "pcgrad", "additive"):
         return a - b
     if method == "opsd":
         return b
     raise ValueError(method)
+
+
+def prepare_grid(k):
+    """Apply the two token rules on exactly the same verified first batch."""
+    folder = BASE / k
+    src = torch.load(folder / "sensitivity/step1.pt", weights_only=True, map_location="cpu")
+    sig = torch.load(folder / "signals.pt", weights_only=True, map_location="cpu")
+    assert src["arm"] == "sensitivity" and src["grades"] == sha(folder / "grades1.json")
+    assert src["denominator"] == max(40000, sig["n"])
+    for name in GRID:
+        w = [p + fuse(name, a, b) for p, a, b in zip(sig["pos"], sig["a"], sig["b"], strict=True)]
+        packet(k, src["rows"], name, w, src["denominator"], lr=src["lr"])
 
 
 def filter_only(flags, vanilla, a, b):
@@ -288,10 +307,12 @@ def packet(k, rows, arm, adv, denom, step=1, lr=1e-5, probe=None):
         if not probe:
             raise ValueError("Missing teacher-independent reward probe")
         obj.update(probe)
-    if arm == "pcgrad":
+    if arm == "pcgrad" or arm in GRID and arm != "sensitivity":
         flags = read((folder if step == 2 else folder.parent) / f"grades{step}.json")["flags"]
         assert all(good or wrong or not w.any() for (_, good, wrong), w in zip(flags, adv, strict=True))
         obj["positive"] = [good for _, good, _ in flags]
+        if arm in GRID:
+            obj["style"], obj["merge"] = GRID[arm]
     if step == 2:
         prev = bound(folder / "step1.pt", folder / "update1.json")
         assert prev["arm"] == arm and prev["lr"] == lr
@@ -401,6 +422,7 @@ if __name__ == "__main__":
     parser.add_argument("--arm")
     initial = parser.add_mutually_exclusive_group()
     initial.add_argument("--filter-first", action="store_true")
+    initial.add_argument("--grid-first", action="store_true")
     initial.add_argument("--project-first", action="store_true")
     initial.add_argument("--add-first", action="store_true")
     initial.add_argument("--self-only-first", action="store_true")
@@ -410,7 +432,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
     torch.set_num_threads(2)
     for key in args.keys:
-        if args.gate_first:
+        if args.grid_first:
+            if args.arm:
+                parser.error("First-batch options cannot take --arm")
+            prepare_grid(key)
+        elif args.gate_first:
             if args.arm:
                 parser.error("First-batch options cannot take --arm")
             prepare_gate(key)
