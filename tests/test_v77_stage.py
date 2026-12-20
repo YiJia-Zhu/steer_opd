@@ -210,6 +210,41 @@ def test_grid_has_two_token_rules_and_four_gradient_rules():
         torch.testing.assert_close(fuse(arm, x, y), expected)
 
 
+def test_grid_audit_checks_both_the_intervention_and_actual_gradient_norm():
+    from v77_grid_report import verify_geometry
+    from v77_train import fusion_geometry
+
+    # P = (2, 0), W = (-4, 3). The projected, capped sum is (2, 2).
+    meta = dict(projection=fusion_geometry(4., -8., 25., "both"), norm=8.**.5)
+    stats = verify_geometry(meta, "both")
+    assert stats["projected"] and stats["capped"]
+    assert stats["scale"] == pytest.approx(2/3)
+    with pytest.raises(AssertionError):
+        verify_geometry(dict(meta, norm=1.), "both")
+    meta["projection"]["scale"] = .4
+    with pytest.raises(AssertionError):
+        verify_geometry(meta, "both")
+
+
+def test_grid_audit_rejects_sign_reversals_and_masked_rewards():
+    from v77_grid_report import verify_signals
+
+    flags = [(q, i == 0, i == 1) for q in range(32) for i in range(4)]
+    pos = [torch.tensor([1.5 if good else 0.]) for _, good, _ in flags]
+    a = [torch.tensor([-2. if bad else 0.]) for _, _, bad in flags]
+    b = [t / 2 for t in a]
+    signals = dict(n=100, pos=pos, a=a, b=b)
+    task = dict(rows=[{"token_ids": [7]}]*128, denominator=40000,
+                weights=[x+y for x, y in zip(pos, b)])
+    assert verify_signals(flags, task, signals, "med")["masked"] == 64
+    for index in (1, 2):
+        old = task["weights"][index]
+        task["weights"][index] = torch.ones(1)
+        with pytest.raises(AssertionError):
+            verify_signals(flags, task, signals, "med")
+        task["weights"][index] = old
+
+
 @pytest.mark.parametrize("merge", ["sum", "project", "balance", "both"])
 @pytest.mark.parametrize("wrong", [[-4., 3., 0.], [0., 0., 0.], [1., 3., 0.], [-4., 0., 0.]])
 def test_grid_global_fusion_matches_vectors(merge, wrong):

@@ -1,0 +1,11 @@
+student,style,merge,pilot_correct,pilot_stop,math,aime,numerator,percent,normal,strict,vs_initial_pp,vs_vanilla_pp,vs_grpo_pp,stronger,gap_pp,passed,cosine_1,ratio_1,projected_1,capped_1,cosine_2,ratio_2,projected_2,capped_2
+qwen,exp,sum,60,121,430,21,3105,51.75,570,51.55,0.5,-6.633333,-1.583333,vanilla,-6.633333,False,-0.259093,0.957271,False,False,,,False,False
+deepseek,exp,sum,59,94,407,21,2967,49.45,482,47.95,-2.583333,-3.516667,-3.316667,vanilla,-3.516667,False,0.042891,0.300378,False,False,,,False,False
+granite,exp,sum,22,127,341,5,2171,36.183333,596,36.083333,-2.5,-1.05,-2.65,initial,-2.5,False,-0.199505,4.999434,False,False,,,False,False
+olmo,exp,sum,69,127,453,44,3818,63.633333,613,63.433333,-4.133333,-1.016667,-0.9,initial,-4.133333,False,-0.59001,1.91221,False,False,,,False,False
+qwen,med,sum,50,122,399,20,2894,48.233333,607,48.033333,-3.016667,-10.15,-5.1,vanilla,-10.15,False,-0.33415,0.687931,False,False,-0.421394,0.822564,False,False
+deepseek,med,sum,54,92,420,31,3295,54.916667,503,52.9,2.883333,1.95,2.15,vanilla,1.95,False,0.172566,0.223405,False,False,0.084682,0.271869,False,False
+granite,med,sum,22,126,376,8,2456,40.933333,597,40.833333,2.25,3.7,2.1,initial,2.25,True,-0.236632,2.69429,False,False,-0.251158,1.9466,False,False
+olmo,med,sum,83,128,427,27,3237,53.95,619,53.85,-13.816667,-10.7,-10.583333,initial,-13.816667,False,-0.589388,1.156933,False,False,-0.487712,0.947402,False,False
+qwen,exp,both,57,118,418,23,3083,51.383333,578,50.983333,0.133333,-7.0,-1.95,vanilla,-7.0,False,-0.25582,0.960731,True,False,-0.241873,2.116327,True,True
+deepseek,exp,both,52,87,410,31,3235,53.916667,477,51.383333,1.883333,0.95,1.15,vanilla,0.95,False,0.042899,0.300386,False,False,0.010564,0.600693,False,False
