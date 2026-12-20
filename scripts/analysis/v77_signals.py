@@ -3,6 +3,7 @@ import argparse
 from collections import Counter
 
 import torch
+import v77_policy
 
 from v77_stage import (ALL_ROWS, BASE, MODELS, TEACHER, TOPD_ARMS, DEST, ByteLevelCodec, activate_verl, add_negative, bound,
                        filter_only, fuse, gate_packet, graded_weights, identity, packet, positive_credit, prepare_geometry, read, rewards,
@@ -29,6 +30,9 @@ def materialize(k, arm=None):
     student_rows = read(folder / "student.json")["inputs"]
     teacher_rows = read(folder / "teacher.json")["inputs"]
     expected = {str(i) for i, r in enumerate(rows) if arm in ALL_ROWS or r["sv_student_negative"]}
+    if arm in v77_policy.ARMS:
+        reward, reward_denom = rewards(rows)
+        expected = {str(i) for i, g in enumerate(reward) if g.any()}
     if arm in ("credit", "graded", "gate"):
         reward, reward_denom = rewards(rows)
         expected = {str(i) for i, g in enumerate(reward)
@@ -62,7 +66,9 @@ def materialize(k, arm=None):
         scored = distillation_loss(plan, s, torch.tensor(tt[j]), response_mask=response)
         vanilla.append(scored.advantages)
         n_vanilla += scored.valid_tokens
-        if arm == "proximal":
+        if arm in v77_policy.ARMS:
+            assert not student_rows[j]["ref"]
+        elif arm == "proximal":
             assert r["sv_student_negative"] and not student_rows[j]["ref"]
             a.append(scored.advantages)
             n += scored.valid_tokens
@@ -77,6 +83,12 @@ def materialize(k, arm=None):
         else:
             a.append(empty)
             b.append(empty)
+    if arm in v77_policy.ARMS:
+        flags = read(folder / "grades2.json")["flags"]
+        weights, denominator = v77_policy.credit(arm, flags, vanilla)
+        assert denominator == reward_denom
+        packet(k, rows, arm, weights, denominator, step=step)
+        return
     if arm == "gate":
         gate_packet(k, rows, reward, vanilla, pos, a, b, n, reward_denom, step=step)
         return

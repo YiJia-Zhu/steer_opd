@@ -8,6 +8,7 @@ import sys
 import torch
 
 from v77_natural import ROOT, TRAIN, CACHE, ARCHIVE, DEST, MODELS, tokenizer, read, save, result
+import v77_policy
 
 sys.path.insert(0, str(ROOT / "runtime/training"))
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -371,7 +372,7 @@ def scoring(k, rows, tok, gold, arm=None):
     target = BASE / k / arm if arm else BASE / k
     student, teacher = ByteLevelCodec(tok), ByteLevelCodec(tokenizer(TEACHER))
     refs, t, s = {}, {}, {}
-    if arm not in ("vanilla", "credit", "proximal", *TOPD_ARMS):
+    if arm not in ("vanilla", "credit", "proximal", *TOPD_ARMS, *v77_policy.ARMS):
         meta = solution_manifest("data/opd/dapo_tpass_splits_manifest_v1.json")
         plan = dict(solution_cache=meta, input_data_dir=meta["output_dir"],
                     assets=dict(model_content_ids=dict(teacher=meta["teacher_model_content_id"])),
@@ -380,10 +381,13 @@ def scoring(k, rows, tok, gold, arm=None):
         print("references", info, flush=True)
         assert not info["skipped"]
         refs = {i: p for i, p, y in tasks}
-    if arm in ("credit", "graded", "gate"):
+    if arm in ("credit", "graded", "gate", *v77_policy.ARMS):
         reward, _ = rewards(rows)
     for i, r in enumerate(rows):
-        if arm in ("credit", "graded", "gate"):
+        if arm in v77_policy.ARMS:
+            if not reward[i].any():
+                continue
+        elif arm in ("credit", "graded", "gate"):
             if not (reward[i][0] > 0 or (arm in ("graded", "gate") and r["sv_student_negative"])):
                 continue
         elif arm not in ALL_ROWS and not r["sv_student_negative"]:
@@ -421,6 +425,7 @@ if __name__ == "__main__":
     parser.add_argument("keys", nargs="+", choices=MODELS)
     parser.add_argument("--arm")
     initial = parser.add_mutually_exclusive_group()
+    initial.add_argument("--policy-first", choices=v77_policy.ARMS)
     initial.add_argument("--filter-first", action="store_true")
     initial.add_argument("--grid-first", action="store_true")
     initial.add_argument("--project-first", action="store_true")
@@ -432,7 +437,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
     torch.set_num_threads(2)
     for key in args.keys:
-        if args.grid_first:
+        if args.policy_first:
+            if args.arm:
+                parser.error("First-batch options cannot take --arm")
+            v77_policy.first(key, args.policy_first)
+        elif args.grid_first:
             if args.arm:
                 parser.error("First-batch options cannot take --arm")
             prepare_grid(key)

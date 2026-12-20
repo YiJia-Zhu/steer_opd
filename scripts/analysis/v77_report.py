@@ -10,8 +10,10 @@ from v77_eval import accepted_ids, compare, grade, summary
 from v77_stage import BASE, MODELS, activate_verl, bound, read, save, sha
 
 
-def decision(scores, candidate, *, legacy=False):
-    """Require a 2 pp gain over both baselines for every student, using exact counts."""
+def decision(scores, candidate, *, legacy=False, initial_gain=False):
+    """Evaluate the archived and current thresholds without score rounding."""
+    if legacy and initial_gain:
+        raise ValueError("Incompatible protocols")
     if candidate in ("initial", "vanilla", "grpo"):
         raise ValueError("A separate candidate is required")
     if set(scores) != set(MODELS):
@@ -26,6 +28,13 @@ def decision(scores, candidate, *, legacy=False):
         return dict(students=wins, passed=wins["qwen"] and sum(wins.values()) >= 3)
     # Scores are 6*M + 25*A out of 6000, so 1 percentage point is 60 units.
     required = 2 * 60
+    if initial_gain:
+        limits = {k: max(p["initial"] + required, p["vanilla"] + 1) for k, p in scores.items()}
+        wins = {k: p[candidate] >= limits[k] for k, p in scores.items()}
+        return dict(students=wins, passed=all(wins.values()), required_initial_gain_pp=2,
+                    strict_vanilla=True, minimum_numerator=limits,
+                    shortfall_pp={k: max(0, limits[k] - p[candidate])/60 for k, p in scores.items()},
+                    both_plus_two=decision(scores, candidate))
     wins = {k: n >= required for k, n in margins.items()}
     return dict(students=wins, passed=all(wins.values()), required_gain_pp=2,
                 shortfall_pp={k: max(0, required-n)/60 for k, n in margins.items()})
@@ -137,15 +146,19 @@ def audit(k, candidate):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("candidate")
-    p.add_argument("--legacy", action="store_true", help="Reproduce the original Qwen plus two decision and archive")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--legacy", action="store_true", help="Reproduce the original Qwen plus two decision and archive")
+    mode.add_argument("--initial-gain", action="store_true", help="Require +2 pp over step 0 and a strict vanilla win")
     args = p.parse_args()
     activate_verl()
     scores, report = {}, {}
     for k in MODELS:
         report[k], scores[k] = audit(k, args.candidate)
         print(k, scores[k])
-    outcome = decision(scores, args.candidate, legacy=args.legacy)
+    outcome = decision(scores, args.candidate, legacy=args.legacy, initial_gain=args.initial_gain)
     suffix = "comparison" if args.legacy else "comparison_all4_2pp"
+    if args.initial_gain:
+        suffix = "comparison_initial2_win"
     save(BASE / f"{args.candidate}_{suffix}.json",
          dict(candidate=args.candidate, outcome=outcome, results=report))
     print(json.dumps(outcome))

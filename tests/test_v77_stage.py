@@ -49,6 +49,22 @@ def test_bad_shape_fails_before_update():
         advance(torch.ones(4), torch.ones(3), 1e-5)
 
 
+def test_odds_recovers_group_reward_and_protects_terminal_and_invalid_slots():
+    from v77_policy import credit
+
+    flags = [("q", True, False), ("q", False, True), ("q", False, False), ("q", False, True)]
+    score = torch.tensor([-10., 0., 10., -11.])
+    w, n = credit("odds", flags, [score]*4)
+    assert n == 40000 and not w[2].any()
+    assert all(x[1] == x[-1] for x in w)
+    assert 0 < w[0][0] < w[0][1] == 1.5 < w[0][2] < 3
+    assert -1 < w[1][0] < w[1][1] == -.5 < w[1][2] < 0
+    assert torch.equal(w[1], w[3])
+    for uniform in (True, False):
+        flat, _ = credit("odds", [("q", uniform, not uniform)]*4, [score]*4)
+        assert not torch.cat(flat).any()
+
+
 def test_g1_masks_invalid_keeps_four_slots_and_groups_by_id():
     flags = [("a", 1, 0), ("b", 0, 1), ("a", 0, 1), ("b", 0, 0),
              ("a", 0, 0), ("b", 0, 1), ("b", 0, 1), ("a", 0, 1)]
@@ -145,6 +161,20 @@ def test_same_method_needs_two_pp_over_both_baselines_for_every_student():
     del cases["granite"]
     with pytest.raises(ValueError):
         decision(cases, "gate")
+
+
+def test_initial_gain_uses_integer_threshold_and_strict_vanilla():
+    from v77_report import decision
+
+    cases = {k: dict(initial=3000, vanilla=3119, grpo=3200, odds=3120)
+             for k in ("qwen", "granite", "olmo", "deepseek")}
+    r = decision(cases, "odds", initial_gain=True)
+    assert r["passed"] and not r["both_plus_two"]["passed"]
+    cases["qwen"]["vanilla"] = 3120
+    assert not decision(cases, "odds", initial_gain=True)["passed"]
+    cases["qwen"]["vanilla"] = 3000
+    cases["deepseek"]["initial"] += 1
+    assert not decision(cases, "odds", initial_gain=True)["passed"]
 
 
 def test_legacy_one_method_requires_qwen_and_two_other_strict_wins():
