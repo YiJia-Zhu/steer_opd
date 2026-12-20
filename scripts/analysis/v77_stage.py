@@ -341,7 +341,7 @@ def prepare_self_only(k):
     packet(k, r["rows"], "self_only", s["b"], max(n_wrong, 40000), lr=r["lr"])
 
 
-def packet(k, rows, arm, adv, denom, step=1, lr=1e-5, probe=None):
+def packet(k, rows, arm, adv, denom, step=1, lr=1e-5, probe=None, *, separate_sum=False):
     folder = BASE / k / arm
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"step{step}.pt"
@@ -357,11 +357,14 @@ def packet(k, rows, arm, adv, denom, step=1, lr=1e-5, probe=None):
         if not probe:
             raise ValueError("Missing teacher-independent reward probe")
         obj.update(probe)
-    if arm == "pcgrad" or arm in BRANCH_RULES and arm != "sensitivity":
+    if separate_sum or arm == "pcgrad" or arm in BRANCH_RULES and arm != "sensitivity":
         flags = read((folder if step == 2 else folder.parent) / f"grades{step}.json")["flags"]
         assert all(good or wrong or not w.any() for (_, good, wrong), w in zip(flags, adv, strict=True))
         obj["positive"] = [good for _, good, _ in flags]
-        if arm in BRANCH_RULES:
+        if separate_sum:
+            assert arm.endswith("_sum") and arm not in BRANCH_RULES
+            obj["style"], obj["merge"] = arm.removesuffix("_sum"), "sum"
+        elif arm in BRANCH_RULES:
             obj["style"], obj["merge"] = BRANCH_RULES[arm]
     if step == 2:
         prev = bound(folder / "step1.pt", folder / "update1.json")
