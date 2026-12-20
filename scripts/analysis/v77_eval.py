@@ -158,15 +158,48 @@ def compare(a, b, kind, field="correct"):
     return stats
 
 
+def seed_check(first, second, candidate):
+    """Average the two fixed draws per slot, retaining the question as the resampling unit."""
+    assert set(first) == set(second) and candidate in first
+    order = [(r["q"], r["seed"]) for r in first[candidate]["rows"]]
+    assert len(order) == 620
+    assert len(set(q for q, _ in order[:500])) == 500
+    assert len(set(q for q, _ in order[500:])) == 30
+    for i in range(500, 620, 4):
+        assert order[i:i+4] == [(order[i][0], j) for j in range(42, 46)]
+    report = {}
+    for arm in first:
+        for block, shift in [(first, 0), (second, 4)]:
+            assert [(r["q"], r["seed"]-shift) for r in block[arm]["rows"]] == order
+        report[arm] = dict(sources=[block[arm]["source"] for block in (first, second)])
+    for field in ("correct", "strict"):
+        groups = {}
+        for arm in first:
+            xy = np.array([[r[field] for r in block[arm]["rows"]] for block in (first, second)])
+            groups[arm] = (xy[:, :500].mean(0), xy[:, 500:].reshape(2, 30, 4).mean((0, 2)))
+            report[arm][field] = dict(math=int(xy[:, :500].sum()), aime=int(xy[:, 500:].sum()),
+                                      percent=float(50*sum(v.mean() for v in groups[arm])))
+        for arm in first:
+            delta = [x-y for x, y in zip(groups[candidate], groups[arm], strict=True)]
+            rng = np.random.default_rng(42)
+            boot = np.mean([rng.choice(g, (10000, len(g))).mean(1) for g in delta], axis=0)*100
+            report[arm][field].update(candidate_delta_pp=float(50*sum(g.mean() for g in delta)),
+                                      ci=np.quantile(boot, [.025, .975]).tolist())
+    return dict(candidate=candidate, results=report)
+
+
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("kind", choices=["pilot", "eval", "regrade"])
     p.add_argument("keys", nargs="+", choices=MODELS)
     p.add_argument("--arms", nargs="+", default=["initial", "vanilla", "grpo", "sensitivity"])
     p.add_argument("--repeat46", action="store_true")
+    p.add_argument("--pool-against", help="For --repeat46, compare this candidate with all arms across both draws")
     args = p.parse_args()
     if args.repeat46 and args.kind != "eval":
         p.error("--repeat46 is for the additional external evaluation only")
+    if args.pool_against and (not args.repeat46 or args.pool_against not in args.arms):
+        p.error("--pool-against requires --repeat46 and a candidate included in --arms")
     activate_verl()
     for key in args.keys:
         if args.kind == "regrade":
@@ -187,3 +220,7 @@ if __name__ == "__main__":
                     vals = {f: compare(out["rows"], reports[ref]["rows"], args.kind, f) for f in ("correct", "strict")}
                     save(base / arm / (args.kind + "_vs_" + ref + ".json"), vals)
                     print("vs", ref, vals["correct"], flush=True)
+        if args.pool_against:
+            assert set(reports) == set(args.arms)
+            first = {arm: grade(key, "initial_local" if arm == "initial" else arm, "eval") for arm in args.arms}
+            save(base / f"pooled_{args.pool_against}.json", seed_check(first, reports, args.pool_against))

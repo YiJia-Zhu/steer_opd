@@ -86,6 +86,23 @@ def test_equal_suite_weighting_and_paired_identity():
         compare(rows, baseline[::-1], "eval")
 
 
+def test_seed_check_retains_questions_and_never_selects_the_better_seed():
+    from v77_eval import seed_check
+
+    rows = [dict(q=i if i < 500 else 500 + (i-500)//4, seed=42 if i < 500 else 42+i%4,
+                 correct=i < 500, strict=False) for i in range(620)]
+    shifted = [dict(r, seed=r["seed"]+4, correct=False) for r in rows]
+    first = {"gate": dict(source="a", rows=rows), "base": dict(source="b", rows=[dict(r, correct=False) for r in rows])}
+    second = {a: dict(source="repeat", rows=shifted) for a in first}
+    check = seed_check(first, second, "gate")["results"]
+    assert check["gate"]["correct"]["percent"] == 25.
+    assert check["base"]["correct"]["ci"] == [25., 25.]
+    assert check["base"]["strict"]["candidate_delta_pp"] == 0.
+    shifted[0]["seed"] = 42
+    with pytest.raises(AssertionError):
+        seed_check(first, second, "gate")
+
+
 def test_binding_rejects_stale_scores(tmp_path):
     task = tmp_path / "task.json"
     out = tmp_path / "done.json"
