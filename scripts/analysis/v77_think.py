@@ -1,4 +1,4 @@
-"""Qwen-only component ablations. No external model action scores are requested."""
+"""Cross-family self-reading ablations without external model action scores."""
 import argparse
 import ast
 from collections import Counter
@@ -28,27 +28,31 @@ def weights(arm, flags, pos, b):
     return result
 
 
-def first(arms):
-    sig = torch.load(ROOT/"signals.pt", weights_only=True, map_location="cpu")
-    src = torch.load(ROOT/"med_sum/step1.pt", weights_only=True, map_location="cpu")
-    assert sig["source"] == sha(CACHE/"v76_checks/controls/inputs.pt")
-    assert src["grades"] == sha(ROOT/"grades1.json")
-    assert src["denominator"] == sig["n"] == 191811 and src["lr"] == 1e-5
-    flags = read(ROOT/"grades1.json")["flags"]
+def first(arms, k="qwen"):
+    root = BASE / k
+    sig = torch.load(root/"signals.pt", weights_only=True, map_location="cpu")
+    src = torch.load(root/"med_sum/step1.pt", weights_only=True, map_location="cpu")
+    archived = {"qwen": "v76_checks/controls/inputs.pt", "granite": "transfer/granite/inputs.pt"}
+    source = (sha(CACHE/archived[k]) if k in archived else
+              [sha(root/f"{name}.result.json") for name in ("student", "teacher")])
+    assert sig["source"] == source
+    assert src["grades"] == sha(root/"grades1.json")
+    assert src["denominator"] == max(40000, sig["n"]) and src["lr"] == 1e-5
+    flags = read(root/"grades1.json")["flags"]
     for arm in arms:
         w = weights(arm, flags, sig["pos"], sig["b"])
-        packet("qwen", src["rows"], arm, w, src["denominator"], lr=src["lr"], separate_sum=True)
+        packet(k, src["rows"], arm, w, src["denominator"], lr=src["lr"], separate_sum=True)
 
 
-def second(arm, collect):
+def second(arm, collect, k="qwen"):
     from dynamic_sv import repetitive_suffix_keep_length
     from steer_opd.training.losses import _span_means, training_alignment
     from v7 import solution_manifest, load_solutions, build_solution_inputs
 
-    folder = ROOT/arm
-    tok = tokenizer(MODELS["qwen"])
+    folder = BASE/k/arm
+    tok = tokenizer(MODELS[k])
     student, teacher = ByteLevelCodec(tok), ByteLevelCodec(tokenizer(TEACHER))
-    rows, gold = rows_for("qwen", tok, arm)
+    rows, gold = rows_for(k, tok, arm)
     flags = read(folder/"grades2.json")["flags"]
     pos, _ = rewards(rows, positive_only=True)
     n = sum(p.numel() for p in pos if p.any())
@@ -84,7 +88,7 @@ def second(arm, collect):
             ref, plain = [_span_means(align, torch.tensor(result[key]), "student", b[i].clone())
                           for key in ("ref", "p")]
             b[i] = (ref-plain).masked_fill(~mask, 0.)
-    packet("qwen", rows, arm, weights(arm, flags, pos, b), max(n, 40000), step=2, separate_sum=True)
+    packet(k, rows, arm, weights(arm, flags, pos, b), max(n, 40000), step=2, separate_sum=True)
 
 
 def audit(arms, remote_source):
@@ -143,15 +147,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("phase", choices=("first", "stage", "collect", "audit"))
     parser.add_argument("arms", nargs="+", choices=ARMS)
+    parser.add_argument("--key", choices=MODELS, default="qwen")
     parser.add_argument("--remote-source", type=Path, default=BASE/"think_check/v7_gradient_hk.txt")
     args = parser.parse_args()
     torch.set_num_threads(2)
     if args.phase == "first":
-        first(args.arms)
+        first(args.arms, args.key)
     elif args.phase == "audit":
+        if args.key != "qwen":
+            parser.error("The remote checkpoint and think-marker audit is Qwen-specific")
         activate_verl()
         audit(args.arms, args.remote_source)
     else:
         activate_verl()
         for name in args.arms:
-            second(name, args.phase == "collect")
+            second(name, args.phase == "collect", args.key)
