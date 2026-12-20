@@ -1,17 +1,20 @@
 """Outcome-conditioned token credit for cross-tokenizer on-policy updates."""
 from collections import Counter
+import math
 
 import torch
 
 
 THINK = ("deliberate",)
-ARMS = ("odds", "difficulty", "peer", *THINK)
+ARMS = ("odds", "difficulty", "peer", "unresolved", *THINK)
 
 
 def selected(arm, reward, bad):
-    """A nonzero outcome advantage, or a teacher correction on an all-fail group."""
+    """Does this response need external action log probabilities?"""
     if arm not in ARMS:
         raise ValueError(arm)
+    if arm == "unresolved":
+        return bad and not bool(reward)
     return bool(reward) or (arm != "odds" and bad)
 
 
@@ -24,14 +27,13 @@ def peer_score(a, b, count):
     m = torch.stack((torch.zeros_like(a), a, b)).median(dim=0).values
     if count == 3:
         return m
-    import math
     p = count / 3
     mix = torch.logaddexp(m.double() + math.log(p), a.double() + math.log1p(-p))
     return torch.where(m == a, a, mix.to(a.dtype))
 
 
 def credit(arm, flags, scores, self_read=None):
-    """Scale reward magnitude by the equal-prior odds of a teacher vs student action."""
+    """Combine verified group outcomes and bounded action feedback."""
     if arm not in ARMS:
         raise ValueError(arm)
     if (arm == "peer") != (self_read is not None) or (self_read is not None and len(self_read) != len(flags)):
@@ -47,7 +49,10 @@ def credit(arm, flags, scores, self_read=None):
         # A verified terminal event is native to the student. A matching
         # literal marker need not play the same role in the teacher template.
         w = torch.zeros_like(a)
-        if selected(arm, reward, bad):
+        if arm == "unresolved" and reward:
+            w.fill_(reward)
+            n += a.numel()
+        elif selected(arm, reward, bad):
             if arm == "odds" or good:
                 w[:-1] = 2 * reward * torch.sigmoid(a[:-1] if good else -a[:-1])
             else:
@@ -87,7 +92,13 @@ def first(k, arm):
         wins = {q for q, good, _ in flags if good}
         assert all((bad and q in wins) or torch.equal(x, y) for (q, _, bad), x, y in
                    zip(flags, w, plain, strict=True))
-    if arm == "odds":
+    if arm == "unresolved":
+        plain, old_n = credit("difficulty", flags, scores)
+        wins = {q for q, good, _ in flags if good}
+        assert denom == old_n
+        for (q, _, _), x, y, z in zip(flags, w, plain, g["weights"], strict=True):
+            assert torch.equal(x, z if q in wins else y)
+    elif arm == "odds":
         assert denom == g["denominator"]
         assert all((x*y >= 0).all() for x, y in zip(w, g["weights"], strict=True))
     else:

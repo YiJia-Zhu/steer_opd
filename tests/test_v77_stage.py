@@ -120,6 +120,26 @@ def test_deliberate_changes_only_teacher_context(monkeypatch, tmp_path):
     assert {i: x["ref"] for i, x in inputs.items() if x["ref"]} == {"2": [7], "3": [7]}
 
 
+def test_unresolved_grpo_uses_scores_only_when_no_correct_rollout_exists():
+    from v77_policy import credit, selected
+
+    flags = [(q, i < q, i >= q and i != 3) for q in range(5) for i in range(4)]
+    scores = [torch.tensor([3., -4., 11.])]*len(flags)
+    old, n = credit("difficulty", flags, scores)
+    sparse = [x if not q and bad else torch.zeros_like(x)
+              for (q, _, bad), x in zip(flags, scores, strict=True)]
+    w, m = credit("unresolved", flags, sparse)
+    assert n == m
+    torch.testing.assert_close((w, m), credit("unresolved", flags, scores))
+    for (q, good, bad), a, y in zip(flags, w, old, strict=True):
+        g = 2*(int(good)-q/4) if good or bad else 0.
+        assert selected("unresolved", g, bad) == (bad and q == 0)
+        if q == 0:
+            assert torch.equal(a, y) and a[-1] == 0
+        else:
+            assert torch.all(a == g)
+
+
 def test_peer_uses_only_successful_siblings_and_keeps_the_difficulty_control():
     from v77_policy import credit, peer_score
 
