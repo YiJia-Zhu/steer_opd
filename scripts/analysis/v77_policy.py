@@ -5,7 +5,7 @@ import torch
 
 
 THINK = ("deliberate",)
-ARMS = ("odds", "difficulty", *THINK)
+ARMS = ("odds", "difficulty", "peer", *THINK)
 
 
 def selected(arm, reward, bad):
@@ -15,15 +15,32 @@ def selected(arm, reward, bad):
     return bool(reward) or (arm != "odds" and bad)
 
 
-def credit(arm, flags, scores):
+def peer_score(a, b, count):
+    """For a failed response only, estimate consensus weight from the other three."""
+    if count not in range(4) or b.shape != a.shape or not torch.isfinite(b).all():
+        raise ValueError("Bad self-read score or sibling count")
+    if not count:
+        return a
+    m = torch.stack((torch.zeros_like(a), a, b)).median(dim=0).values
+    if count == 3:
+        return m
+    import math
+    p = count / 3
+    mix = torch.logaddexp(m.double() + math.log(p), a.double() + math.log1p(-p))
+    return torch.where(m == a, a, mix.to(a.dtype))
+
+
+def credit(arm, flags, scores, self_read=None):
     """Scale reward magnitude by the equal-prior odds of a teacher vs student action."""
     if arm not in ARMS:
         raise ValueError(arm)
+    if (arm == "peer") != (self_read is not None) or (self_read is not None and len(self_read) != len(flags)):
+        raise ValueError("Self-read score routing mismatch")
     wins = Counter(q for q, good, bad in flags if good)
     if set(Counter(q for q, _, _ in flags).values()) != {4}:
         raise ValueError("Expected four samples per problem")
     weights, n = [], 0
-    for (q, good, bad), a in zip(flags, scores, strict=True):
+    for i, ((q, good, bad), a) in enumerate(zip(flags, scores, strict=True)):
         if good and bad or a.ndim != 1 or a.numel() == 0 or not torch.isfinite(a).all():
             raise ValueError("Invalid row or teacher score")
         reward = 2 * (int(good) - wins[q] / 4) if good or bad else 0.
@@ -34,6 +51,8 @@ def credit(arm, flags, scores):
             if arm == "odds" or good:
                 w[:-1] = 2 * reward * torch.sigmoid(a[:-1] if good else -a[:-1])
             else:
+                if arm == "peer" and wins[q]:
+                    a = peer_score(a, self_read[i], wins[q])
                 w[:-1] = reward + 2 * (1 - wins[q]/4) * torch.tanh(a[:-1]/2)
             w[-1] = reward
             n += a.numel()
@@ -55,7 +74,19 @@ def first(k, arm):
 
         scores = replay(k, collect=True)
         assert all(x.shape == y.shape for x, y in zip(scores, v["weights"], strict=True))
-    w, denom = credit(arm, flags, scores)
+    self_read = None
+    if arm == "peer":
+        signals = torch.load(root / "signals.pt", map_location="cpu", weights_only=True)
+        assert all(not bad or torch.equal(x, y) for (_, _, bad), x, y in
+                   zip(flags, scores, signals["a"], strict=True))
+        self_read = signals["b"]
+    w, denom = credit(arm, flags, scores, self_read)
+    if arm == "peer":
+        plain, old_n = credit("difficulty", flags, scores)
+        assert denom == old_n
+        wins = {q for q, good, _ in flags if good}
+        assert all((bad and q in wins) or torch.equal(x, y) for (q, _, bad), x, y in
+                   zip(flags, w, plain, strict=True))
     if arm == "odds":
         assert denom == g["denominator"]
         assert all((x*y >= 0).all() for x, y in zip(w, g["weights"], strict=True))

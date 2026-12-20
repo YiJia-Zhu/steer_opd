@@ -67,9 +67,15 @@ def materialize(k, arm=None):
         scored = distillation_loss(plan, s, torch.tensor(tt[j]), response_mask=response)
         vanilla.append(scored.advantages)
         n_vanilla += scored.valid_tokens
-        if arm in v77_policy.ARMS:
+        if arm == "peer":
+            assert bool(student_rows[j]["ref"]) == bool(r["sv_student_negative"] and reward[i].any())
+            if not student_rows[j]["ref"]:
+                b.append(empty)
+                continue
+        elif arm in v77_policy.ARMS:
             assert not student_rows[j]["ref"]
-        elif arm == "proximal":
+            continue
+        if arm == "proximal":
             assert r["sv_student_negative"] and not student_rows[j]["ref"]
             a.append(scored.advantages)
             n += scored.valid_tokens
@@ -86,7 +92,7 @@ def materialize(k, arm=None):
             b.append(empty)
     if arm in v77_policy.ARMS:
         flags = read(folder / "grades2.json")["flags"]
-        weights, denominator = v77_policy.credit(arm, flags, vanilla)
+        weights, denominator = v77_policy.credit(arm, flags, vanilla, b if arm == "peer" else None)
         assert denominator >= reward_denom
         packet(k, rows, arm, weights, denominator, step=step)
         return

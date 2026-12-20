@@ -421,7 +421,15 @@ def scoring(k, rows, tok, gold, arm=None):
     target = BASE / k / arm if arm else BASE / k
     student, teacher = ByteLevelCodec(tok), ByteLevelCodec(tokenizer(TEACHER))
     refs, t, s = {}, {}, {}
-    if arm not in ("vanilla", "credit", "proximal", *TOPD_ARMS, *v77_policy.ARMS):
+    if arm == "peer":
+        tasks, info = build_solution_inputs(rows, tok, gold, {}, 4)
+        refs = {i: p for i, p, y in tasks}
+        wins = {r["question_id"] for r in rows if r["sv_student_positive"]}
+        assert set(refs) == {i for i, r in enumerate(rows)
+                             if r["sv_student_negative"] and r["question_id"] in wins}
+        assert not info["sources"].get("teacher")
+        print("peer references", info, flush=True)
+    elif arm not in ("vanilla", "credit", "proximal", *TOPD_ARMS, *v77_policy.ARMS):
         meta = solution_manifest("data/opd/dapo_tpass_splits_manifest_v1.json")
         plan = dict(solution_cache=meta, input_data_dir=meta["output_dir"],
                     assets=dict(model_content_ids=dict(teacher=meta["teacher_model_content_id"])),

@@ -104,6 +104,44 @@ def test_deliberate_changes_only_teacher_context(monkeypatch, tmp_path):
         assert all(r == dict(p=[int(arm == "deliberate")], y=[5, 6]) for r in t.values())
         packets.append(policy.credit(arm, flags, [torch.tensor([.1, -.4])]*len(flags)))
     torch.testing.assert_close(*packets)
+    # Missing sibling solutions are deliberately not replaced by an external
+    # demonstration. Only normal mistakes with a verified sibling read one.
+    class Student:
+        def decode(self, ids, **kwargs):
+            return "student solution"
+
+        def apply_chat_template(self, messages, **kwargs):
+            assert "student solution" in messages[0]["content"]
+            return [7]
+
+    stage.scoring("qwen", rows, Student(), {"a": "0", "b": "1"}, "peer")
+    inputs = stage.read(tmp_path / "qwen" / "peer" / "student.json")["inputs"]
+    assert set(inputs) == set(s)
+    assert {i: x["ref"] for i, x in inputs.items() if x["ref"]} == {"2": [7], "3": [7]}
+
+
+def test_peer_uses_only_successful_siblings_and_keeps_the_difficulty_control():
+    from v77_policy import credit, peer_score
+
+    a = torch.tensor([-5., 0., 3., 1.])
+    b = torch.tensor([-1., 1., 4., -3.])
+    m = fuse("med_sum", a, b)
+    assert torch.equal(peer_score(a, b, 0), a)
+    assert torch.equal(peer_score(a, b, 3), m)
+    for k in (1, 2):
+        score = peer_score(a, b, k)
+        torch.testing.assert_close(score.exp(), (k*m.exp() + (3-k)*a.exp())/3)
+        assert score[1] == 0 and (score*a >= 0).all()
+    flags = [(q, i < q, i >= q) for q in range(5) for i in range(4)]
+    raw = [a]*len(flags)
+    plain, base = credit("difficulty", flags, raw)
+    gated, n = credit("peer", flags, raw, [b]*len(flags))
+    assert base == n
+    for (q, good, bad), u, v in zip(flags, plain, gated, strict=True):
+        assert u[-1] == v[-1]
+        assert torch.equal(u, v) == bool(good or not q)
+    with pytest.raises(ValueError):
+        credit("peer", flags, raw)
 
 
 def test_credit_med_self_read_only_attenuates_the_external_correction():
