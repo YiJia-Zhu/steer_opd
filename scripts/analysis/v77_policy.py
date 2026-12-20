@@ -6,7 +6,8 @@ import torch
 
 
 THINK = ("deliberate",)
-ARMS = ("odds", "difficulty", "peer", "unresolved", "neutral", *THINK)
+CAPS = ("surprisal", "readcap")
+ARMS = ("odds", "difficulty", "peer", "unresolved", "neutral", *THINK, *CAPS)
 
 
 def selected(arm, reward, bad):
@@ -42,12 +43,22 @@ def neutral_correction(h):
     return pos * (mass/p) - neg * (mass/n)
 
 
-def credit(arm, flags, scores, self_read=None):
+def floor_penalty(score, log_support):
+    """Bound the cost of demotion by the student's surprisal of this action."""
+    if (score.shape != log_support.shape or not torch.isfinite(log_support).all()
+            or (log_support > 1.e-5).any()):
+        raise ValueError("Invalid aligned student log probability")
+    return torch.maximum(score, log_support.clamp_max(0))
+
+
+def credit(arm, flags, scores, self_read=None, *, support=None):
     """Combine verified group outcomes and bounded action feedback."""
     if arm not in ARMS:
         raise ValueError(arm)
     if (arm == "peer") != (self_read is not None) or (self_read is not None and len(self_read) != len(flags)):
         raise ValueError("Self-read score routing mismatch")
+    if (arm in CAPS) != (support is not None) or (support is not None and len(support) != len(flags)):
+        raise ValueError("Student support routing mismatch")
     wins = Counter(q for q, good, bad in flags if good)
     if set(Counter(q for q, _, _ in flags).values()) != {4}:
         raise ValueError("Expected four samples per problem")
@@ -63,6 +74,8 @@ def credit(arm, flags, scores, self_read=None):
             w.fill_(reward)
             n += a.numel()
         elif selected(arm, reward, bad):
+            if arm in CAPS:
+                a = floor_penalty(a, support[i])
             if arm == "neutral":
                 h = torch.tanh(a[:-1]/2)
                 w[:-1] = reward + 2 * (1 - wins[q]/4) * neutral_correction(h)
@@ -76,6 +89,40 @@ def credit(arm, flags, scores, self_read=None):
             n += a.numel()
         weights.append(w)
     return weights, max(40000, n)
+
+
+def first_support(k, arm, vanilla, flags):
+    """Recover absolute student log probabilities from immutable common-span scores."""
+    from v77_context import native_scores
+    from v77_stage import BASE, MODELS, TEACHER, ByteLevelCodec, tokenizer
+    from steer_opd.training.losses import _span_means, training_alignment
+
+    assert arm in CAPS
+    folder = BASE / k
+    student = ByteLevelCodec(tokenizer(MODELS[k]))
+    teacher = ByteLevelCodec(tokenizer(TEACHER))
+    native = native_scores(k, folder, [len(a) for a in vanilla["weights"]])
+    if arm == "readcap":
+        sig = torch.load(folder / "signals.pt", weights_only=True, map_location="cpu")
+    out = []
+    for i, ((_, good, bad), a, row, (lp, tlp)) in enumerate(zip(
+            flags, vanilla["weights"], vanilla["rows"], native, strict=True)):
+        zero = torch.zeros_like(a)
+        if not (good or bad):
+            out.append(zero)
+            continue
+        y = row["token_ids"]
+        assert y[-1] in student.eos
+        plan = training_alignment(y, student, teacher, sampled_stop_id=y[-1])
+        support = _span_means(plan, lp, "student", zero.clone())
+        old = _span_means(plan, tlp, "teacher", zero) - support
+        torch.testing.assert_close(old, a, atol=3.e-6, rtol=1.e-6)
+        if bad and arm == "readcap":
+            assert torch.equal(a, sig["a"][i])
+            # b is the cached change in this student's log probability after reading.
+            support = support + sig["b"][i]
+        out.append(support)
+    return out
 
 
 def first(k, arm):
@@ -98,14 +145,20 @@ def first(k, arm):
         assert all(not bad or torch.equal(x, y) for (_, _, bad), x, y in
                    zip(flags, scores, signals["a"], strict=True))
         self_read = signals["b"]
-    w, denom = credit(arm, flags, scores, self_read)
+    support = first_support(k, arm, v, flags) if arm in CAPS else None
+    w, denom = credit(arm, flags, scores, self_read, support=support)
     if arm == "peer":
         plain, old_n = credit("difficulty", flags, scores)
         assert denom == old_n
         wins = {q for q, good, _ in flags if good}
         assert all((bad and q in wins) or torch.equal(x, y) for (q, _, bad), x, y in
                    zip(flags, w, plain, strict=True))
-    if arm == "neutral":
+    if arm in CAPS:
+        plain, old_n = credit("difficulty", flags, scores)
+        assert denom == old_n
+        for x, y, z in zip(w, plain, g["weights"], strict=True):
+            assert x[-1] == z[-1] and (x >= y).all() and (x <= torch.maximum(y, z)).all()
+    elif arm == "neutral":
         plain, old_n = credit("difficulty", flags, scores)
         assert denom == old_n
         for x, y, z in zip(w, plain, g["weights"], strict=True):

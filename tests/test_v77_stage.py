@@ -633,3 +633,31 @@ def test_confirmation_seed_block_is_separate_and_uses_same_prompts(monkeypatch, 
     assert shifted["inputs"] == [[p, seed + 4] for p, seed in original["inputs"]]
     with pytest.raises(ValueError):
         v77_eval.grade("student", "initial", "pilot", repeat=True)
+
+
+def test_student_surprisal_caps_only_external_penalties():
+    from v77_policy import credit, floor_penalty
+
+    scores = torch.tensor([-20., -3., -.001, 0., .25, -2.])
+    logp = torch.tensor([-.01, -5., -.1, -1., -.6, -10.])
+    expected = torch.tensor([-.01, -3., -.001, 0., .25, -2.])
+    assert torch.equal(floor_penalty(scores, logp), expected)
+    for invalid in (logp[:1], -logp, logp*float("nan")):
+        with pytest.raises(ValueError):
+            floor_penalty(scores, invalid)
+    flags = [(k, i < k, k <= i < 3) for i in range(4) for k in range(5)]
+    n = len(flags)
+    for name in ("surprisal", "readcap"):
+        with pytest.raises(ValueError):
+            credit(name, flags, [scores]*n)
+        w, denom = credit(name, flags, [scores]*n, support=[logp]*n)
+        for x, (k, good, bad) in zip(w, flags, strict=True):
+            if not (good or bad):
+                assert not x.any()
+                continue
+            outcome = 2*(int(good)-k/4)
+            assert x[-1] == outcome
+            torch.testing.assert_close(x[:-1], outcome + 2*(1-k/4)*torch.tanh(expected[:-1]/2))
+        assert denom == 40000
+    with pytest.raises(ValueError):
+        credit("difficulty", flags, [scores]*n, support=[logp]*n)

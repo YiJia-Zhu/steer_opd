@@ -42,10 +42,13 @@ def materialize(k, arm=None):
     pos, _ = rewards(rows, positive_only=True)
     n, n_vanilla = sum(w.numel() for w in pos if w.any()), 0
     a, b, vanilla, masks = [], [], [], []
+    support = [] if arm in v77_policy.CAPS else None
     for i, r in enumerate(rows):
         j = str(i)
         y = r["token_ids"]
         empty = torch.zeros(len(y))
+        if support is not None:
+            support.append(empty)
         if j not in expected:
             a.append(empty)
             b.append(empty)
@@ -67,6 +70,13 @@ def materialize(k, arm=None):
         scored = distillation_loss(plan, s, torch.tensor(tt[j]), response_mask=response)
         vanilla.append(scored.advantages)
         n_vanilla += scored.valid_tokens
+        if support is not None:
+            use_ref = arm == "readcap" and r["sv_student_negative"]
+            assert bool(student_rows[j]["ref"]) == use_ref and ("ref" in ss[j]) == use_ref
+            lp = torch.tensor(ss[j]["ref"]) if use_ref else s
+            assert len(lp) == len(y)
+            support[i] = _span_means(plan, lp, "student", empty.clone())
+            continue
         if arm == "peer":
             assert bool(student_rows[j]["ref"]) == bool(r["sv_student_negative"] and reward[i].any())
             if not student_rows[j]["ref"]:
@@ -92,7 +102,8 @@ def materialize(k, arm=None):
             b.append(empty)
     if arm in v77_policy.ARMS:
         flags = read(folder / "grades2.json")["flags"]
-        weights, denominator = v77_policy.credit(arm, flags, vanilla, b if arm == "peer" else None)
+        weights, denominator = v77_policy.credit(arm, flags, vanilla, b if arm == "peer" else None,
+                                                 support=support)
         assert denominator >= reward_denom
         packet(k, rows, arm, weights, denominator, step=step)
         return

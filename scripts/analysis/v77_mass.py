@@ -17,13 +17,17 @@ def totals(scores):
                 ratio=negative/positive if positive else None)
 
 
-def first_batch(k, teacher):
+def first_batch(k, teacher, *, caps=False):
     folder = BASE / k
     flags = read(folder / "grades1.json")["flags"]
-    baseline, ordinary, neutral = [load(folder / a / "step1.pt") for a in ("grpo", "difficulty", "neutral")]
-    assert baseline["rows"] == ordinary["rows"] == neutral["rows"]
-    assert baseline["grades"] == ordinary["grades"] == neutral["grades"] == sha(folder / "grades1.json")
-    assert ordinary["denominator"] == neutral["denominator"]
+    arms = ("surprisal", "readcap") if caps else ("difficulty", "neutral")
+    baseline, first, second = [load(folder / a / "step1.pt") for a in ("grpo", *arms)]
+    assert baseline["rows"] == first["rows"] == second["rows"]
+    assert baseline["grades"] == first["grades"] == second["grades"] == sha(folder / "grades1.json")
+    assert first["denominator"] == second["denominator"]
+    if caps:
+        assert all(bad or torch.equal(a, b) for (_, _, bad), a, b in
+                   zip(flags, first["weights"], second["weights"], strict=True))
     solved = {q for q, good, _ in flags if good}
     student = ByteLevelCodec(tokenizer(MODELS[k]))
     masks, single, groups = [], {}, []
@@ -43,7 +47,8 @@ def first_batch(k, teacher):
             if unit["valid"] and b == a+1 and d == c+1 and 10 <= a < len(y)-1:
                 keep[a] = True
         single[i] = keep
-    for arm, data in (("difficulty", ordinary), ("neutral", neutral)):
+    for arm, data in zip(arms, (first, second), strict=True):
+        assert data["arm"] == arm
         corr = [x-y for x, y in zip(data["weights"], baseline["weights"], strict=True)]
         assert all(x[-1] == 0 and (group is not None or not x.any())
                    for group, x in zip(groups, corr, strict=True))
@@ -63,10 +68,11 @@ def first_batch(k, teacher):
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("--csv", type=Path, required=True)
+    p.add_argument("--caps", action="store_true", help="Compare surprisal with and without a reference")
     args = p.parse_args()
     torch.set_num_threads(2)
     teacher = ByteLevelCodec(tokenizer(TEACHER))
-    rows = [row for student in MODELS for row in first_batch(student, teacher)]
+    rows = [row for student in MODELS for row in first_batch(student, teacher, caps=args.caps)]
     with args.csv.open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=rows[0].keys(), lineterminator="\n")
         writer.writeheader()

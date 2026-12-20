@@ -429,7 +429,7 @@ def scoring(k, rows, tok, gold, arm=None):
                              if r["sv_student_negative"] and r["question_id"] in wins}
         assert not info["sources"].get("teacher")
         print("peer references", info, flush=True)
-    elif arm not in ("vanilla", "credit", "proximal", *TOPD_ARMS, *v77_policy.ARMS):
+    elif arm == "readcap" or arm not in ("vanilla", "credit", "proximal", *TOPD_ARMS, *v77_policy.ARMS):
         meta = solution_manifest("data/opd/dapo_tpass_splits_manifest_v1.json")
         plan = dict(solution_cache=meta, input_data_dir=meta["output_dir"],
                     assets=dict(model_content_ids=dict(teacher=meta["teacher_model_content_id"])),
