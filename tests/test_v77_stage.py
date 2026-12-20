@@ -128,19 +128,38 @@ def test_verifier_worker_errors_cannot_be_cached_as_wrong(monkeypatch):
         v77_eval.verified_answer(dict(data_source="test", sample_id="sample", ground_truth="4"), "4")
 
 
-def test_one_method_requires_qwen_and_two_other_strict_wins():
+def test_same_method_needs_two_pp_over_both_baselines_for_every_student():
+    from v77_report import decision
+
+    cases = {k: dict(initial=3120, vanilla=3119, grpo=3400, gate=3240)
+             for k in ("qwen", "granite", "olmo", "deepseek")}
+    assert decision(cases, "gate")["passed"]
+    for k in cases:
+        for ref in ("initial", "vanilla"):
+            before = cases[k][ref]
+            cases[k][ref] = 3121
+            result = decision(cases, "gate")
+            assert not result["passed"] and not result["students"][k]
+            assert result["shortfall_pp"][k] == pytest.approx(1/60)
+            cases[k][ref] = before
+    del cases["granite"]
+    with pytest.raises(ValueError):
+        decision(cases, "gate")
+
+
+def test_legacy_one_method_requires_qwen_and_two_other_strict_wins():
     from v77_report import decision
 
     cases = {k: dict(initial=3151, vanilla=3152, grpo=3350, sensitivity=3153)
              for k in ("qwen", "granite", "olmo", "deepseek")}
     cases["olmo"]["sensitivity"] = 3152
-    assert decision(cases, "sensitivity")["passed"]
+    assert decision(cases, "sensitivity", legacy=True)["passed"]
     cases["deepseek"]["initial"] = 3153
-    assert not decision(cases, "sensitivity")["passed"]
+    assert not decision(cases, "sensitivity", legacy=True)["passed"]
     cases["deepseek"]["initial"] = 3151
     cases["olmo"]["sensitivity"] = 3153
     cases["qwen"]["vanilla"] = 3153
-    assert not decision(cases, "sensitivity")["passed"]
+    assert not decision(cases, "sensitivity", legacy=True)["passed"]
     del cases["olmo"]["grpo"]
     with pytest.raises(ValueError):
         decision(cases, "sensitivity")
