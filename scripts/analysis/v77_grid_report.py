@@ -9,7 +9,7 @@ import torch
 
 from v77_eval import grade, summary
 from v77_report import audit, decision
-from v77_stage import BASE, CACHE, GRID, activate_verl, bound, read, save, sha
+from v77_stage import BASE, BRANCH_RULES, CACHE, GRID, activate_verl, bound, read, save, sha
 
 
 STUDENTS = ("qwen", "deepseek", "granite", "olmo")
@@ -54,6 +54,14 @@ def verify_signals(flags, task, signals, style):
             assert not p.any()
             if style == "med":
                 expected = torch.stack((torch.zeros_like(a), a, b)).median(dim=0).values
+            elif style in ("instant", "consensus"):
+                m = torch.zeros_like(a)
+                if style == "consensus":
+                    m = torch.stack((m, a, b)).median(dim=0).values
+                # Factor out the larger score. Exponentials are at most one.
+                largest = torch.maximum(m, a).double()
+                expected = largest + (.9*(m-largest).exp() + .1*(a-largest).exp()).log()
+                assert not weight[a == 0].any()
             else:
                 assert style == "exp"
                 expected = a.double() * (1 - torch.exp(-b.double().abs()))
@@ -87,7 +95,7 @@ def verify_update(k, arm, step):
         if step == 2:
             bound(src / "student.json", src / "student.result.json", task["parent"])
             bound(src / "teacher.json", src / "teacher.result.json")
-    style, merge = GRID[arm]
+    style, merge = BRANCH_RULES[arm]
     counts = verify_signals(read(grade_path)["flags"], task, signals, style)
     if arm == "sensitivity":
         assert "merge" not in task and "projection" not in receipt

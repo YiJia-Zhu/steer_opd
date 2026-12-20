@@ -26,6 +26,8 @@ GRID = {"sensitivity": ("exp", "sum"), **{
     for style in ("med", "exp") for merge in ("sum", "project", "balance", "both")
     if (style, merge) != ("exp", "sum")
 }}
+MIX_GRID = {f"{style}_sum": (style, "sum") for style in ("med", "exp", "instant", "consensus")}
+BRANCH_RULES = {**GRID, **MIX_GRID}
 
 
 def sha(path):
@@ -132,9 +134,15 @@ def rewards(rows, *, positive_only=False):
 
 
 def fuse(method, a, b):
-    if method in GRID and GRID[method][0] == "med":
+    if method in MIX_GRID and MIX_GRID[method][0] in ("instant", "consensus"):
+        # Mix scores in probability space. For consensus the base is the
+        # per-action median, not a normalized distribution over the vocabulary.
+        base = torch.zeros_like(a) if method == "instant_sum" else fuse("med_sum", a, b)
+        value = torch.logaddexp(base.double() + math.log(.9), a.double() + math.log(.1))
+        return torch.where(base == a, a, value.to(a.dtype))
+    if method in BRANCH_RULES and BRANCH_RULES[method][0] == "med":
         return torch.minimum(a.clamp_min(0), b.clamp_min(0)) + torch.maximum(a.clamp_max(0), b.clamp_max(0))
-    if method in GRID:
+    if method in BRANCH_RULES:
         return -torch.expm1(-b.abs()) * a
     if method in ("reverse", "pcgrad", "additive"):
         return a - b
@@ -143,15 +151,25 @@ def fuse(method, a, b):
     raise ValueError(method)
 
 
-def prepare_grid(k):
-    """Apply the two token rules on exactly the same verified first batch."""
+def prepare_grid(k, panel=GRID):
+    """Apply a fixed panel on exactly the same verified first batch."""
     folder = BASE / k
     src = torch.load(folder / "sensitivity/step1.pt", weights_only=True, map_location="cpu")
     sig = torch.load(folder / "signals.pt", weights_only=True, map_location="cpu")
     assert src["arm"] == "sensitivity" and src["grades"] == sha(folder / "grades1.json")
     assert src["denominator"] == max(40000, sig["n"])
-    for name in GRID:
+    for name in panel:
+        if name not in BRANCH_RULES:
+            raise ValueError(name)
         w = [p + fuse(name, a, b) for p, a, b in zip(sig["pos"], sig["a"], sig["b"], strict=True)]
+        if name in MIX_GRID:
+            flags = read(folder / "grades1.json")["flags"]
+            for (_, good, bad), p, x, y, z in zip(flags, sig["pos"], sig["a"], sig["b"], w, strict=True):
+                assert good or not p.any()
+                assert bad or (not x.any() and not y.any() and torch.equal(z, p))
+                assert not bad or ((z*x >= 0).all() and (z.abs() <= x.abs()).all())
+            if name == "exp_sum":
+                assert all(torch.equal(x, y) for x, y in zip(w, src["weights"], strict=True))
         packet(k, src["rows"], name, w, src["denominator"], lr=src["lr"])
 
 
@@ -338,12 +356,12 @@ def packet(k, rows, arm, adv, denom, step=1, lr=1e-5, probe=None):
         if not probe:
             raise ValueError("Missing teacher-independent reward probe")
         obj.update(probe)
-    if arm == "pcgrad" or arm in GRID and arm != "sensitivity":
+    if arm == "pcgrad" or arm in BRANCH_RULES and arm != "sensitivity":
         flags = read((folder if step == 2 else folder.parent) / f"grades{step}.json")["flags"]
         assert all(good or wrong or not w.any() for (_, good, wrong), w in zip(flags, adv, strict=True))
         obj["positive"] = [good for _, good, _ in flags]
-        if arm in GRID:
-            obj["style"], obj["merge"] = GRID[arm]
+        if arm in BRANCH_RULES:
+            obj["style"], obj["merge"] = BRANCH_RULES[arm]
     if step == 2:
         prev = bound(folder / "step1.pt", folder / "update1.json")
         assert prev["arm"] == arm and prev["lr"] == lr
@@ -458,6 +476,7 @@ if __name__ == "__main__":
     initial.add_argument("--policy-first", choices=v77_policy.ARMS)
     initial.add_argument("--filter-first", action="store_true")
     initial.add_argument("--grid-first", action="store_true")
+    initial.add_argument("--mix-first", action="store_true")
     initial.add_argument("--project-first", action="store_true")
     initial.add_argument("--add-first", action="store_true")
     initial.add_argument("--self-only-first", action="store_true")
@@ -476,10 +495,10 @@ if __name__ == "__main__":
             if args.arm:
                 parser.error("First-batch options cannot take --arm")
             prepare_credit_med(key)
-        elif args.grid_first:
+        elif args.grid_first or args.mix_first:
             if args.arm:
                 parser.error("First-batch options cannot take --arm")
-            prepare_grid(key)
+            prepare_grid(key, MIX_GRID if args.mix_first else GRID)
         elif args.gate_first:
             if args.arm:
                 parser.error("First-batch options cannot take --arm")

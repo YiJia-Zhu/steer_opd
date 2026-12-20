@@ -302,6 +302,28 @@ def test_grid_has_two_token_rules_and_four_gradient_rules():
         torch.testing.assert_close(fuse(arm, x, y), expected)
 
 
+def test_immediate_teacher_mixtures_use_the_requested_scale_and_preserve_masks():
+    from v77_stage import MIX_GRID
+    from v77_topd import proximal
+
+    assert set(MIX_GRID) == {"med_sum", "exp_sum", "instant_sum", "consensus_sum"}
+    a = torch.tensor([-1000., -1000., -4., 2., 3., 0., 1000.])
+    b = torch.tensor([1000., -1000., -1., .2, -3., 2., 3.])
+    m = fuse("med_sum", a, b)
+    instant = fuse("instant_sum", a, b)
+    consensus = fuse("consensus_sum", a, b)
+    torch.testing.assert_close(instant, proximal(a.double()).float())
+    torch.testing.assert_close(instant, fuse("instant_sum", a, -b))
+    torch.testing.assert_close(consensus[m == 0], instant[m == 0], rtol=0, atol=0)
+    torch.testing.assert_close(consensus[m == a], a[m == a], rtol=0, atol=0)
+    torch.testing.assert_close(consensus[2:5].exp(), .9*m[2:5].exp() + .1*a[2:5].exp())
+    assert instant[0] == pytest.approx(np.log(.9)) and consensus[1] == -1000.
+    for name in MIX_GRID:
+        x = fuse(name, a, b)
+        assert torch.isfinite(x).all() and x[5] == 0 and (x*a >= 0).all() and (x.abs() <= a.abs()).all()
+    assert torch.equal(fuse("exp_sum", a, b), fuse("sensitivity", a, b))
+
+
 def test_grid_audit_checks_both_the_intervention_and_actual_gradient_norm():
     from v77_grid_report import verify_geometry
     from v77_train import fusion_geometry

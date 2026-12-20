@@ -27,7 +27,7 @@ def native_scores(k, directory, lengths):
     return [(torch.tensor(s[str(i)]["p"]), torch.tensor(t[str(i)])) for i in range(len(lengths))]
 
 
-def diagnostics(k, scores, masks):
+def diagnostics(k, scores, masks, *, signed=False):
     """Read frozen natural annotations for analysis only. Count a byte span once."""
     labels = read(DEST / f"{k}_labels.json")
     assert labels["text_sha"] == sha(DEST / f"{k}_text.json")
@@ -48,6 +48,8 @@ def diagnostics(k, scores, masks):
         bounded = (x / 2).tanh() * 2
         result[key] = dict(n=len(values), negative=int((x < 0).sum()), mean_abs=float(x.abs().mean()),
                            bounded_abs=float(bounded.abs().mean()), bounded_mean=float(bounded.mean()))
+        if signed:
+            result[key]["mean"] = float(x.mean())
     return result
 
 
