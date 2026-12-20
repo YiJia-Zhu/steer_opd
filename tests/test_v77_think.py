@@ -49,3 +49,23 @@ def test_decomposition_uses_suite_weights_and_either_late():
     numbers = breakdown(rows, ref)
     assert numbers[0] == .517 and numbers[3] == .1
     assert numbers[-2:] == [.1, .417]
+
+
+def test_wait_action_is_case_insensitive_but_must_be_a_whole_word():
+    from v77_wait import WAIT_IDS, wait_indices
+
+    words = {14190: 'Wait', 13824: ' Wait', 11489: 'wait', 3783: ' wait',
+             71032: 'WAIT', 54390: ' WAIT', 10: 'ing', 11: 'a', 12: ', ', 13: '\n'}
+
+    def decode(ids):
+        return ''.join(words[x] for x in ids)
+
+    assert set(words).issuperset(WAIT_IDS)
+    for token in WAIT_IDS:
+        assert wait_indices([token, 12, token], decode) == [0, 2]
+    assert wait_indices([11, 11489, 13, 14190, 10, 12, 14190], decode) == [6]
+    assert wait_indices([11, 13], decode) == []
+    words[14] = 'Wa'
+    words[15] = 'it'
+    with pytest.raises(ValueError):
+        wait_indices([14, 15], decode)

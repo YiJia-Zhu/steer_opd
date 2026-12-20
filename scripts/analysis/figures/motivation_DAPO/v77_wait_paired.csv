@@ -1,0 +1,11 @@
+kind,arm,ref,both_512,wait_first_512,ref_first_512,correct_pp,correct_lo,correct_hi,strict_pp,strict_lo,strict_hi
+pilot,wait_only,initial186,123,26,6,10.938,1.562,21.094,10.938,1.562,21.094
+pilot,wait_only,vanilla,121,24,9,0.0,-8.594,8.594,0.0,-8.594,8.594
+pilot,wait_only,grpo,123,26,5,3.906,-6.25,14.062,3.906,-6.25,14.062
+pilot,wait_only,bare_sum,123,26,8,-6.25,-14.844,1.562,-6.25,-14.844,1.562
+pilot,wait_only,repel_sum,123,26,7,-0.781,-10.938,8.594,-0.781,-10.938,8.594
+eval,wait_only,initial,383,261,17,-0.95,-6.217,4.683,-18.55,-23.85,-13.883
+eval,wait_only,vanilla,385,268,52,-8.083,-14.883,-1.3,-25.483,-32.867,-18.767
+eval,wait_only,grpo,396,271,25,-3.033,-9.767,3.767,-20.733,-27.217,-14.933
+eval,wait_only,bare_sum,492,348,131,-20.05,-26.95,-13.267,-32.25,-40.067,-24.716
+eval,wait_only,repel_sum,473,334,107,-18.317,-25.8,-11.1,-32.4,-40.167,-24.983
