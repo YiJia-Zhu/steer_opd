@@ -51,6 +51,33 @@ def diagnostics(k, scores, masks):
     return result
 
 
+def compare_gates(k):
+    """Audit corrections only, excluding the common outcome reward."""
+    from v77_stage import fuse
+
+    folder = BASE / k
+    v, s = [load(folder / f) for f in ("vanilla/step1.pt", "signals.pt")]
+    raw = read(DEST / f"{k}_text.json")
+    flags = read(folder / "grades1.json")["flags"]
+    masks = []
+    for i, (row, original, (_, _, wrong), score, x, y) in enumerate(zip(
+            v["rows"], raw, flags, v["weights"], s["a"], s["b"], strict=True)):
+        assert i == original["i"] and row["token_ids"] == original["y"] and original["wrong"] == wrong
+        assert x.shape == y.shape == score.shape
+        assert torch.equal(x, score) if wrong else not x.any() and not y.any()
+        masks.append(torch.full_like(x, wrong, dtype=torch.bool))
+    results = {"external": diagnostics(k, s["a"], masks)}
+    for arm in ("med_sum", "sensitivity"):
+        scores = [fuse(arm, x, y) for x, y in zip(s["a"], s["b"], strict=True)]
+        assert all((z*x >= 0).all() and (z.abs() <= x.abs()).all()
+                   for z, x in zip(scores, s["a"], strict=True))
+        results[arm] = diagnostics(k, scores, masks)
+    save(folder / "gate_annotations.json", results)
+    for name, d in results.items():
+        print(k, name, "errors", d["error"]["negative"], "/", d["error"]["n"],
+              "style", d["style"]["mean_abs"], "error", d["error"]["mean_abs"])
+
+
 def replay(k, collect=False, *, annotate=False):
     from dynamic_sv import repetitive_suffix_keep_length
     from v7 import solution_manifest
@@ -124,8 +151,13 @@ def replay(k, collect=False, *, annotate=False):
 if __name__ == "__main__":
     p = argparse.ArgumentParser()
     p.add_argument("keys", nargs="+", choices=MODELS)
-    p.add_argument("--collect", action="store_true")
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument("--collect", action="store_true")
+    mode.add_argument("--compare-gates", action="store_true")
     args = p.parse_args()
     torch.set_num_threads(2)
     for key in args.keys:
-        replay(key, args.collect, annotate=args.collect)
+        if args.compare_gates:
+            compare_gates(key)
+        else:
+            replay(key, args.collect, annotate=args.collect)

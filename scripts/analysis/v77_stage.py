@@ -219,6 +219,36 @@ def prepare_credit(k):
     packet(k, g["rows"], "credit", positive_credit(g["weights"], v["weights"]), g["denominator"], lr=g["lr"])
 
 
+def credit_med(flags, reward, external, a, b):
+    """Keep the full reward baseline. Add consensus OPD only on verified mistakes."""
+    main = positive_credit(reward, external)
+    out = []
+    for (_, good, bad), m, score, x, y in zip(flags, main, external, a, b, strict=True):
+        if good and bad or m.shape != x.shape or x.shape != y.shape:
+            raise ValueError("Invalid outcome or action span")
+        if not bad and (x.any() or y.any()) or not (good or bad) and m.any():
+            raise ValueError("Signal on an ineligible trajectory")
+        if bad and (not torch.equal(x, score) or (m > 0).any()):
+            raise ValueError("Wrong teacher or outcome")
+        if bad:
+            correction = fuse("med_sum", x, y)
+            correction[-1] = 0.
+            out.append(m + correction)
+        else:
+            out.append(m)
+    return out
+
+
+def prepare_credit_med(k):
+    folder = BASE / k
+    v, g, s = [torch.load(folder / name, map_location="cpu", weights_only=True)
+               for name in ("vanilla/step1.pt", "grpo/step1.pt", "signals.pt")]
+    assert v["rows"] == g["rows"] and v["grades"] == g["grades"] == sha(folder / "grades1.json")
+    flags = read(folder / "grades1.json")["flags"]
+    weights = credit_med(flags, g["weights"], v["weights"], s["a"], s["b"])
+    packet(k, v["rows"], "credit_med", weights, max(40000, s["n"]), lr=v["lr"])
+
+
 def graded_weights(grpo, external, a, b):
     """Retain outcome penalties and add the reverse OPD signal on verified errors."""
     main = positive_credit(grpo, external)
@@ -381,14 +411,14 @@ def scoring(k, rows, tok, gold, arm=None):
         print("references", info, flush=True)
         assert not info["skipped"]
         refs = {i: p for i, p, y in tasks}
-    if arm in ("credit", "graded", "gate", *v77_policy.ARMS):
+    if arm in ("credit", "credit_med", "graded", "gate", *v77_policy.ARMS):
         reward, _ = rewards(rows)
     for i, r in enumerate(rows):
         if arm in v77_policy.ARMS:
             if not v77_policy.selected(arm, reward[i].any(), r["sv_student_negative"]):
                 continue
-        elif arm in ("credit", "graded", "gate"):
-            if not (reward[i][0] > 0 or (arm in ("graded", "gate") and r["sv_student_negative"])):
+        elif arm in ("credit", "credit_med", "graded", "gate"):
+            if not (reward[i][0] > 0 or (arm != "credit" and r["sv_student_negative"])):
                 continue
         elif arm not in ALL_ROWS and not r["sv_student_negative"]:
             continue
@@ -432,6 +462,7 @@ if __name__ == "__main__":
     initial.add_argument("--add-first", action="store_true")
     initial.add_argument("--self-only-first", action="store_true")
     initial.add_argument("--credit-first", action="store_true")
+    initial.add_argument("--credit-med-first", action="store_true")
     initial.add_argument("--gate-first", action="store_true")
     initial.add_argument("--graded-first", action="store_true")
     args = parser.parse_args()
@@ -441,6 +472,10 @@ if __name__ == "__main__":
             if args.arm:
                 parser.error("First-batch options cannot take --arm")
             v77_policy.first(key, args.policy_first)
+        elif args.credit_med_first:
+            if args.arm:
+                parser.error("First-batch options cannot take --arm")
+            prepare_credit_med(key)
         elif args.grid_first:
             if args.arm:
                 parser.error("First-batch options cannot take --arm")

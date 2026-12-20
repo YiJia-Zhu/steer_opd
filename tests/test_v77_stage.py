@@ -106,6 +106,27 @@ def test_deliberate_changes_only_teacher_context(monkeypatch, tmp_path):
     torch.testing.assert_close(*packets)
 
 
+def test_credit_med_self_read_only_attenuates_the_external_correction():
+    from v77_stage import credit_med, positive_credit
+
+    flags = [("q", True, False), ("q", False, True), ("q", False, False), ("r", False, True)]
+    zero = torch.zeros(5)
+    a = torch.tensor([2., -1., -4., 0., -11.])
+    b = torch.tensor([1., 4., -6., -1., -10.])
+    reward = [zero + 1.5, zero - .5, zero, zero]
+    scores = [a, a, a, a]
+    wrong = [zero, a, zero, a]
+    result = credit_med(flags, reward, scores, wrong, [zero, b, zero, b])
+    assert torch.equal(result[0], positive_credit(reward, scores)[0])
+    assert torch.equal(result[2], zero)
+    for i in (1, 3):
+        assert (result[i] - reward[i]).tolist() == [1., 0., -4., 0., 0.]
+    assert all(torch.equal(x, y) for x, y in zip(credit_med(flags, reward, scores, wrong, [zero]*4),
+                                                positive_credit(reward, scores), strict=True))
+    with pytest.raises(ValueError):
+        credit_med(flags, reward, scores, wrong, [b]*4)
+
+
 def test_g1_masks_invalid_keeps_four_slots_and_groups_by_id():
     flags = [("a", 1, 0), ("b", 0, 1), ("a", 0, 1), ("b", 0, 0),
              ("a", 0, 0), ("b", 0, 1), ("b", 0, 1), ("a", 0, 1)]

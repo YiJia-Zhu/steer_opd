@@ -6,7 +6,7 @@ import torch
 import v77_policy
 
 from v77_stage import (ALL_ROWS, BASE, MODELS, TEACHER, TOPD_ARMS, DEST, ByteLevelCodec, activate_verl, add_negative, bound,
-                       filter_only, fuse, gate_packet, graded_weights, identity, packet, positive_credit, prepare_geometry, read, rewards,
+                       credit_med, filter_only, fuse, gate_packet, graded_weights, identity, packet, positive_credit, prepare_geometry, read, rewards,
                        rows_for, save, sha, tokenizer)
 from dynamic_sv import repetitive_suffix_keep_length
 from steer_opd.math_data import prompt_ids
@@ -34,10 +34,10 @@ def materialize(k, arm=None):
         reward, reward_denom = rewards(rows)
         expected = {str(i) for i, g in enumerate(reward)
                     if v77_policy.selected(arm, g.any(), rows[i]["sv_student_negative"])}
-    if arm in ("credit", "graded", "gate"):
+    if arm in ("credit", "credit_med", "graded", "gate"):
         reward, reward_denom = rewards(rows)
         expected = {str(i) for i, g in enumerate(reward)
-                    if g[0] > 0 or (arm in ("graded", "gate") and rows[i]["sv_student_negative"])}
+                    if g[0] > 0 or (arm != "credit" and rows[i]["sv_student_negative"])}
     assert set(ss) == set(tt) == set(student_rows) == set(teacher_rows) == expected
     pos, _ = rewards(rows, positive_only=True)
     n, n_vanilla = sum(w.numel() for w in pos if w.any()), 0
@@ -89,6 +89,11 @@ def materialize(k, arm=None):
         weights, denominator = v77_policy.credit(arm, flags, vanilla)
         assert denominator >= reward_denom
         packet(k, rows, arm, weights, denominator, step=step)
+        return
+    if arm == "credit_med":
+        flags = read(folder / "grades2.json")["flags"]
+        weights = credit_med(flags, reward, vanilla, a, b)
+        packet(k, rows, arm, weights, max(n, 40000), step=step)
         return
     if arm == "gate":
         gate_packet(k, rows, reward, vanilla, pos, a, b, n, reward_denom, step=step)
