@@ -6,7 +6,7 @@ import torch
 
 
 THINK = ("deliberate",)
-ARMS = ("odds", "difficulty", "peer", "unresolved", *THINK)
+ARMS = ("odds", "difficulty", "peer", "unresolved", "neutral", *THINK)
 
 
 def selected(arm, reward, bad):
@@ -32,6 +32,16 @@ def peer_score(a, b, count):
     return torch.where(m == a, a, mix.to(a.dtype))
 
 
+def neutral_correction(h):
+    """Retain the largest equal positive and negative masses without amplification."""
+    pos, neg = h.clamp_min(0), (-h).clamp_min(0)
+    p, n = pos.double().sum(), neg.double().sum()
+    if p == 0 or n == 0:
+        return torch.zeros_like(h)
+    mass = torch.minimum(p, n)
+    return pos * (mass/p) - neg * (mass/n)
+
+
 def credit(arm, flags, scores, self_read=None):
     """Combine verified group outcomes and bounded action feedback."""
     if arm not in ARMS:
@@ -53,7 +63,10 @@ def credit(arm, flags, scores, self_read=None):
             w.fill_(reward)
             n += a.numel()
         elif selected(arm, reward, bad):
-            if arm == "odds" or good:
+            if arm == "neutral":
+                h = torch.tanh(a[:-1]/2)
+                w[:-1] = reward + 2 * (1 - wins[q]/4) * neutral_correction(h)
+            elif arm == "odds" or good:
                 w[:-1] = 2 * reward * torch.sigmoid(a[:-1] if good else -a[:-1])
             else:
                 if arm == "peer" and wins[q]:
@@ -92,7 +105,14 @@ def first(k, arm):
         wins = {q for q, good, _ in flags if good}
         assert all((bad and q in wins) or torch.equal(x, y) for (q, _, bad), x, y in
                    zip(flags, w, plain, strict=True))
-    if arm == "unresolved":
+    if arm == "neutral":
+        plain, old_n = credit("difficulty", flags, scores)
+        assert denom == old_n
+        for x, y, z in zip(w, plain, g["weights"], strict=True):
+            assert x[-1] == z[-1] and abs(float(x.double().mean()) - float(z[0])) < 1e-6
+            assert ((x-z).abs() <= (y-z).abs() + 1.e-6).all()
+            assert ((x-z)*(y-z) >= -1.e-6).all()
+    elif arm == "unresolved":
         plain, old_n = credit("difficulty", flags, scores)
         wins = {q for q, good, _ in flags if good}
         assert denom == old_n

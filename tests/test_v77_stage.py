@@ -140,6 +140,32 @@ def test_unresolved_grpo_uses_scores_only_when_no_correct_rollout_exists():
             assert torch.all(a == g)
 
 
+def test_neutral_keeps_outcome_means_and_only_shrinks_the_larger_sign():
+    from v77_policy import credit, neutral_correction
+
+    h = torch.tensor([.5, 0., -.75, -.25, -1.])
+    target = torch.tensor([.5, 0., -.1875, -.0625, -.25])
+    for x in (h, -h):
+        torch.testing.assert_close(neutral_correction(x), target if x is h else -target)
+    for x in (h.abs(), -h.abs(), torch.zeros_like(h), h[:0]):
+        assert not neutral_correction(x).any()
+    flags = [(q, i < q, i >= q and i != 3) for i in range(4) for q in range(5)]
+    scores = [torch.tensor([3., -4., 0., -8., 25.])]*len(flags)
+    base, n = credit("difficulty", flags, scores)
+    actual, m = credit("neutral", flags, scores)
+    assert n == m
+    for (q, good, bad), x, y in zip(flags, actual, base, strict=True):
+        g = 2*(int(good)-q/4) if good or bad else 0.
+        assert x[-1] == x[2] == g
+        assert float(x.double().mean()) == pytest.approx(g, abs=1.e-7)
+        assert ((x-g).abs() <= (y-g).abs()+1e-6).all()
+        assert ((x-g)*(y-g) >= 0).all()
+        if not good and not bad or q == 4:
+            assert not x.any()
+        else:
+            assert x[0] > g and x[1] < g
+
+
 def test_peer_uses_only_successful_siblings_and_keeps_the_difficulty_control():
     from v77_policy import credit, peer_score
 
