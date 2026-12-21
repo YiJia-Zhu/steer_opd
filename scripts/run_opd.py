@@ -31,9 +31,11 @@ def validate_config(config):
     if 'actor_rope_fp32' in training and (type(training['actor_rope_fp32']) is not bool or method == 'static'):
         raise ValueError('actor_rope_fp32 requires a boolean and a vanilla or dynamic run')
     aux_rules = ('solution_median', 'solution_half', 'solution_mean', 'solution_residual',
-                 'solution_sum', 'solution_discount', 'solution_control', 'solution_reverse')
+                 'solution_retained', 'solution_bounded', 'solution_weighted_positive',
+                 'solution_soft_vote', 'solution_weighted_vote', 'solution_mixed_opd', 'solution_opd_plus',
+                 'solution_sum', 'solution_discount', 'solution_reference_discount', 'solution_control', 'solution_reverse')
     if 'v7_pool' in training and type(training['v7_pool']) is not bool and training['v7_pool'] not in (
-            'smooth', 'odds', 'ties', *aux_rules):
+            'smooth', 'odds', 'ties', 'scaled_bonus', *aux_rules):
         raise ValueError('Unsupported training.v7_pool')
     solution = training.get('v7_pool') in aux_rules
     if solution and (not training.get('actor_rope_fp32') or training['rollouts_per_question'] != 4

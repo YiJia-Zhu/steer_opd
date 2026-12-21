@@ -4,6 +4,53 @@ from collections import Counter
 import torch
 
 
+def invalid_teacher_indices(rows, rule):
+    """Only V7.6g discards these graded rows unconditionally in the final router."""
+    if rule != 'solution_reverse':
+        return []
+    skipped = []
+    for i, row in enumerate(rows):
+        positive = row.get('sv_student_positive')
+        negative = row.get('sv_student_negative')
+        if type(positive) is not bool or type(negative) is not bool or (positive and negative):
+            raise ValueError('V7.6g requires two unambiguous grade flags per trajectory')
+        if not positive and not negative:
+            skipped.append(i)
+    return skipped
+
+
+def scoring_subset(rows, rule, limit):
+    """Keep original indices for scatter and enforce context on every retained input."""
+    skipped = invalid_teacher_indices(rows, rule)
+    excluded = set(skipped)
+    usable = []
+    for i, row in enumerate(rows):
+        if i in excluded:
+            continue
+        required = len(row['prompt_token_ids']) + len(row['token_ids']) + 1
+        if required > limit:
+            raise ValueError(f'Native scoring context exceeded at row {i}: {required} > {limit}')
+        if row['token_ids']:
+            usable.append(i)
+    return usable, skipped
+
+
+def bind_teacher_skips(rows, replies, skipped, rule):
+    """Recheck scorer decisions against the trainer's grades before consuming any scores."""
+    if skipped != invalid_teacher_indices(rows, rule):
+        raise ValueError('Teacher skips differ from the verified training grades')
+    excluded = set(skipped)
+    for i, (row, reply) in enumerate(zip(rows, replies, strict=True)):
+        alignment = reply['alignment']
+        if alignment['source_token_ids'] != row['token_ids']:
+            raise ValueError('Teacher reply changed trajectory order')
+        n = 0 if i in excluded else len(alignment['native_response_ids']['teacher'])
+        if reply['teacher_logps'].shape != (n,):
+            raise ValueError('Unexpected teacher score length')
+        if i in excluded:
+            reply['teacher_skipped_invalid'] = True
+
+
 def pooled_advantage(raw, reward, success_rate, *, smooth=False):
     """Compute log((exp(raw) + reward) / (1 + success_rate)) on sampled actions.
 
@@ -49,7 +96,25 @@ def apply_v7(batch, rows, *, group_size, rule=True):
     successes = Counter(q for q, y in zip(groups, passed, strict=True) if y)
     wins = raw.new_tensor([successes[q] for q in groups])[:, None]
     reward = torch.tensor(passed, dtype=torch.bool, device=raw.device)[:, None]
-    if rule in ('odds', 'ties'):
+    extra = {}
+    if rule == 'scaled_bonus':
+        # Match the sampled-logit increment norm of the peer-weighted bonus
+        # with one batch coefficient, preserving the original reward ratios.
+        lp = tensors['old_log_probs'].detach()
+        if lp.shape != raw.shape:
+            raise ValueError('Expected one old student log probability per action')
+        bonus = 2. * (1. - wins / group_size) * reward
+        eligible = mask & (bonus > 0.)
+        selected = lp[eligible].double()
+        if not torch.isfinite(selected).all() or (selected > 1e-5).any():
+            raise ValueError('Invalid selected student log probability')
+        g = bonus.expand_as(raw)[eligible].double() * (1. - selected.exp())
+        support = (wins.expand_as(raw)[eligible].double() - 1.) / (group_size - 1)
+        power = g.square().sum()
+        factor = float(((g * support).square().sum() / power).sqrt()) if power > 0 else 0.
+        adv = raw + (bonus.double() * factor).to(raw.dtype)
+        extra = dict(bonus_scale=factor, eligible_positive_tokens=int(eligible.sum()))
+    elif rule in ('odds', 'ties'):
         if not torch.isfinite(raw[mask]).all():
             raise ValueError('Non-finite OPD input')
         credit = sibling_credit if rule == 'ties' else verified_residual
@@ -74,11 +139,14 @@ def apply_v7(batch, rows, *, group_size, rule=True):
         pooled_positive_penalty=float(adv[pos].clamp_max(0).abs().sum()),
         raw_failed_penalty=float(raw[neg].clamp_max(0).abs().sum()),
         pooled_failed_penalty=float(adv[neg].clamp_max(0).abs().sum()),
+        **extra,
     )
 
 
 SOLUTION_RULES = ('solution_median', 'solution_half', 'solution_mean', 'solution_residual', 'solution_sum',
-                  'solution_discount', 'solution_control', 'solution_reverse')
+                  'solution_retained', 'solution_bounded', 'solution_weighted_positive',
+                  'solution_soft_vote', 'solution_weighted_vote', 'solution_mixed_opd', 'solution_opd_plus',
+                  'solution_discount', 'solution_reference_discount', 'solution_control', 'solution_reverse')
 
 
 def solution_manifest(path):
@@ -265,12 +333,20 @@ def score_solution_suffixes(engine, tasks):
 
 def solution_advantage(a, b, rule):
     """Detached action-level constraints on already aligned student spans."""
+    if rule in ('solution_soft_vote', 'solution_weighted_vote'):
+        # tanh(d/2) = (exp(d) - 1) / (exp(d) + 1). Each source casts one
+        # bounded vote relative to the unconditioned student, with equal weight.
+        return 0.5 * (torch.tanh(0.5 * a) + torch.tanh(0.5 * b))
     if rule in ('solution_control', 'solution_reverse'):
         return a - b
-    if rule == 'solution_discount':
+    if rule in ('solution_discount', 'solution_reference_discount'):
         return a - torch.minimum(a.abs(), (-b).clamp_min(0))
-    if rule == 'solution_median':
-        return torch.clamp(a, min=b.clamp_max(0), max=b.clamp_min(0))
+    if rule in ('solution_median', 'solution_retained', 'solution_bounded', 'solution_weighted_positive',
+                'solution_mixed_opd', 'solution_opd_plus'):
+        projected = torch.clamp(a, min=b.clamp_max(0), max=b.clamp_min(0))
+        if rule == 'solution_opd_plus':
+            return a + projected
+        return (a + projected) * 0.5 if rule == 'solution_bounded' else projected
     mean = (a + b) * 0.5
     if rule in ('solution_residual', 'solution_sum'):
         return torch.where(a * mean > 0, a + b, 0.0)
@@ -289,7 +365,12 @@ def route_solutions(batch, rows, scored, conditional, rule):
     tensors = batch.batch
     old = tensors['old_log_probs']
     raw = tensors['advantages']
-    residual = rule == 'solution_residual'
+    # The historical solution_discount uses SRPO after scoring. This variant
+    # instead keeps vanilla's full mask and normalizer, including valid prefixes.
+    residual = rule in ('solution_residual', 'solution_retained', 'solution_bounded',
+                        'solution_opd_plus', 'solution_reference_discount')
+    modified = 0
+    rescored = 0
     for i, (r, reply) in enumerate(zip(rows, scored, strict=True)):
         if i not in conditional:
             if r['sv_student_negative'] and not residual and rule != 'solution_control':
@@ -314,11 +395,55 @@ def route_solutions(batch, rows, scored, conditional, rule):
         adv = solution_advantage(raw[i, :n], b, rule)
         if not torch.isfinite(adv[mask]).all():
             raise ValueError('Non-finite solution advantages')
+        if residual:
+            modified += int(((raw[i, :n] != adv) & mask).sum())
+            rescored += int(mask.sum())
         raw[i, :n] = adv.masked_fill(~mask, 0)
     if residual:
+        positive_tokens = 0
+        if rule == 'solution_opd_plus':
+            # Keep vanilla's mask and normalizer, including on mixed successes.
+            sizes = Counter(r['question_id'] for r in rows)
+            wins = Counter(r['question_id'] for r in rows if r['sv_student_positive'])
+            for i, r in enumerate(rows):
+                q = r['question_id']
+                if not r['sv_student_positive'] or wins[q] == sizes[q]:
+                    continue
+                active = tensors['response_mask'][i].bool()
+                raw[i, active] += 2.0 * (1 - wins[q] / sizes[q])
+                positive_tokens += int(active.sum())
         for name in ('returns', 'token_level_scores', 'token_level_rewards'):
             tensors[name] = raw.clone()
-        return dict(
-            total_valid_tokens=int(tensors['response_mask'].sum()), rescored_trajectories=len(conditional)
-        )
-    return apply_v61_srpo_routing(batch, rows, lambda_grpo=2.0, denom_ref=40000)
+        stats = dict(total_valid_tokens=int(tensors['response_mask'].sum()),
+                     rescored_trajectories=len(conditional))
+        if rule != 'solution_residual':
+            stats.update(rescored_tokens=rescored, modified_tokens=modified)
+        if rule == 'solution_opd_plus':
+            stats['positive_bonus_tokens'] = positive_tokens
+        return stats
+    stats = apply_v61_srpo_routing(batch, rows, lambda_grpo=2.0, denom_ref=40000)
+    if rule == 'solution_mixed_opd':
+        # Change only mixed-group successes. In particular, unaligned EOS
+        # actions retain zero teacher signal, with the same SRPO denominator.
+        pos = torch.tensor([r['sv_student_positive'] for r in rows], device=raw.device)
+        selected = pos[:, None] & tensors['response_mask'].bool()
+        scores = raw[selected] * min(1., stats['total_valid_tokens'] / 40000)
+        if not torch.isfinite(scores).all():
+            raise ValueError('Non-finite OPD score on a mixed-group success')
+        for name in ('advantages', 'returns', 'token_level_scores', 'token_level_rewards'):
+            tensors[name][selected] = scores
+        stats['mixed_opd_tokens'] = int(selected.sum())
+        stats['mixed_opd_sum'] = float(scores.sum())
+    if rule in ('solution_weighted_positive', 'solution_weighted_vote'):
+        # SRPO replaces the advantage tensor. The original positive entries
+        # of raw still hold the aligned teacher minus student log likelihood.
+        pos = torch.tensor([r['sv_student_positive'] for r in rows], device=raw.device)
+        valid = pos[:, None] & tensors['response_mask'].bool()
+        factors = raw[valid].clamp_max(0).exp()
+        if not torch.isfinite(factors).all():
+            raise ValueError('Non-finite teacher support for verified actions')
+        for name in ('advantages', 'returns', 'token_level_scores', 'token_level_rewards'):
+            tensors[name][valid] *= factors
+        stats['positive_weight_sum'] = float(factors.sum())
+        stats['positive_downweighted'] = int((factors < 1).sum())
+    return stats

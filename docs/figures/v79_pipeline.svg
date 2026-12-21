@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1540" height="860" viewBox="0 0 1540 860" role="img" aria-labelledby="title desc">
+  <title id="title">V7.9 完整草稿条件蒸馏</title>
+  <desc id="desc">学生独立采样。教师在用户消息中先读完整草稿，再在助手消息中沿学生原回答评分。低温 JS 与全长结果奖励共同更新学生。第一步第 1 至 32 题，第二步第 33 至 64 题，题单与 V7.8 相同。</desc>
+  <defs>
+    <style>
+      text {font-family:"Noto Sans CJK SC","Microsoft YaHei","PingFang SC",sans-serif;fill:#172e46}
+      .title {font-weight:700;font-size:39px}
+      .sub {font-size:23px;fill:#456078}
+      .head {font-size:27px;font-weight:700}
+      .body {font-size:23px}
+      .small {font-size:21px;fill:#425d75}
+      .kv {font-size:22px;font-weight:700;fill:#116b60}
+      .label {font-size:20px;font-weight:700;fill:#335ea3}
+      .seq {font-size:20px;font-weight:700;fill:#fff;text-anchor:middle}
+      .box {fill:#fff;stroke:#ceddea;stroke-width:2}
+      .a {stroke:#456a93;fill:none;stroke-width:4;stroke-linejoin:round}
+      .b {stroke:#127669;fill:none;stroke-width:4;stroke-linejoin:round}
+    </style>
+    <marker id="blue" markerWidth="14" markerHeight="16" refX="12" refY="8" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 L14 8 L0 16Z" fill="#456a93"/>
+    </marker>
+    <marker id="green" markerWidth="14" markerHeight="16" refX="12" refY="8" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 L14 8 L0 16Z" fill="#127669"/>
+    </marker>
+  </defs>
+  <rect width="1540" height="860" fill="#f5f8fc"/>
+  <rect x="48" y="40" width="100" height="51" rx="12" fill="#183d66"/>
+  <text x="98" y="75" text-anchor="middle" font-size="27" font-weight="700" style="fill:#fff">V7.9</text>
+  <text x="171" y="78" class="title">教师先读完整草稿，再沿原轨迹评分</text>
+  <text x="1492" y="75" class="kv" text-anchor="end">B 组　完整草稿预读</text>
+  <text x="48" y="128" class="sub">训练时只有教师预先看到全文。学生生成和外部评测始终只给原题。</text>
+
+  <rect x="48" y="165" width="370" height="348" rx="20" class="box"/>
+  <circle cx="90" cy="215" r="21" fill="#345f9e"/>
+  <text x="90" y="222" class="seq">1</text>
+  <text x="126" y="224" class="head">学生独立采样</text>
+  <text x="76" y="281" class="body">32 道训练题，每题 4 条</text>
+  <text x="76" y="318" class="small">最长 16K，保留原始轨迹</text>
+  <path d="M76 350H389" stroke="#d9e4ee" stroke-width="2"/>
+  <text x="76" y="396" class="body">按题判分，记录正确数 k</text>
+  <text x="76" y="434" class="small">异常回答不参与反向传播</text>
+  <text x="76" y="476" class="label">标答和判分不进入教师提示</text>
+
+  <path d="M424 337H482" class="a" marker-end="url(#blue)"/>
+  <rect x="490" y="165" width="560" height="348" rx="20" class="box"/>
+  <circle cx="532" cy="215" r="21" fill="#345f9e"/>
+  <text x="532" y="222" class="seq">2</text>
+  <text x="568" y="224" class="head">冻结教师，一次因果前向</text>
+  <rect x="516" y="252" width="508" height="82" rx="12" fill="#edf2fd"/>
+  <text x="538" y="284" class="label">用户消息　只作上下文</text>
+  <text x="538" y="318" class="body">题目 + 该条完整草稿 + 修订指令</text>
+  <path d="M770 335V356" class="a" marker-end="url(#blue)"/>
+  <rect x="516" y="361" width="508" height="90" rx="12" fill="#def4ed"/>
+  <text x="538" y="395" class="kv">助手消息　只在这里取分</text>
+  <text x="538" y="432" class="body">强制输入原回答，读取下一词分布</text>
+  <text x="770" y="489" text-anchor="middle" class="small">无需教师另写一份解答</text>
+
+  <path d="M1056 337H1114" class="a" marker-end="url(#blue)"/>
+  <rect x="1122" y="165" width="370" height="348" rx="20" class="box"/>
+  <circle cx="1164" cy="215" r="21" fill="#345f9e"/>
+  <text x="1164" y="222" class="seq">3</text>
+  <text x="1200" y="224" class="head">只更新学生</text>
+  <text x="1150" y="281" class="body">低温 JS　双侧温度 0.7</text>
+  <text x="1150" y="318" class="small">前 8K，16 个共享候选</text>
+  <path d="M1150 350H1464" stroke="#d9e4ee" stroke-width="2"/>
+  <text x="1150" y="396" class="body">全长结果项　含正常 EOS</text>
+  <text x="1150" y="434" class="small">对所有可判回答用同一公式</text>
+  <text x="1150" y="476" class="label">每批一次 AdamW 更新</text>
+
+  <path d="M1307 519V590" class="b" marker-end="url(#green)"/>
+  <text x="770" y="566" text-anchor="middle" class="kv">A、B 两组均按 V7.8 的顺序取题，不按首批对错换题</text>
+  <rect x="1122" y="598" width="370" height="158" rx="20" fill="#e6f4f0" stroke="#a6d7c9" stroke-width="2"/>
+  <text x="1150" y="646" class="head">第一步完成后</text>
+  <text x="1150" y="690" class="body">已用第 1–32 题更新</text>
+  <text x="1150" y="727" class="body">在独立留出题上检查</text>
+  <path d="M1116 677H1058" class="b" marker-end="url(#green)"/>
+  <rect x="490" y="598" width="560" height="158" rx="20" fill="#e6f4f0" stroke="#a6d7c9" stroke-width="2"/>
+  <text x="518" y="646" class="head">第二步固定用第 33–64 题</text>
+  <text x="518" y="690" class="body">保持相同的题号、顺序和种子 42–45</text>
+  <text x="518" y="727" class="small">两批题目无交集，共 64 题、256 条回答</text>
+  <path d="M484 677H426" class="b" marker-end="url(#green)"/>
+  <rect x="48" y="598" width="370" height="158" rx="20" fill="#e6f4f0" stroke="#a6d7c9" stroke-width="2"/>
+  <text x="76" y="646" class="head">各组用首步学生作答</text>
+  <text x="76" y="690" class="body">每题重新生成 4 条</text>
+  <text x="76" y="727" class="small">重新判分、选词和计算分布</text>
+  <path d="M233 592V521" class="b" marker-end="url(#green)"/>
+  <path d="M48 790H1492" stroke="#ccdce8" stroke-width="2"/>
+  <text x="48" y="832" class="label">两步快测</text>
+  <text x="174" y="832" class="body">第 1 步做独立留出检查　→　第 2 步完成后直接外评 MATH-500 与 AIME 2025</text>
+  <text x="1492" y="832" class="small" text-anchor="end">无题目重放</text>
+</svg>

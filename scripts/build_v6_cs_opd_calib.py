@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Calibrate V6 CS-OPD fixed threshold tau = p25(|Delta s_b|) on an independent 32x4 batch from dapo_probe_n1024_v1.
+r"""Calibrate V6 CS-OPD fixed threshold tau = p25(|Delta s_b|) on an independent 32x4 batch from dapo_probe_n1024_v1.
 
 Follows updated docs/steer_opd_CS_OPD_改进V6.md Section 3.1-3.2 exactly:
   1. --stage student: sample 32 x 4 rollouts from Step-0 Qwen3-4B (same sampling & seeds as training),
@@ -41,7 +41,7 @@ from steer_opd.training.verl_entry import activate_verl
 
 
 DEFAULT_POOL = ROOT / 'data/opd/dapo_probe_n1024_v1/questions_source.json'
-DEFAULT_TRAIN_POOL = ROOT / 'data/opd/dapo_tpass_n12384_all_train_v1/questions_source.json'
+DEFAULT_TRAIN_POOL = ROOT / 'data/opd/dapo_tpass_n10336_opd_train_v1/questions_source.json'
 DEFAULT_OUT = ROOT / 'outputs/step_6_summary/dapo_v1/v6_cs_opd_tau_calib32'
 
 
@@ -206,7 +206,6 @@ def run_teacher_stage(out_dir: Path, layer: int, quantile: float) -> None:
         print(f'Reusing existing {tau_json}', flush=True)
         return
 
-    activate_verl()
     sys.path.insert(0, str(ROOT / 'runtime/training'))
     from dynamic_sv import repetitive_suffix_keep_length
 
@@ -221,6 +220,7 @@ def run_teacher_stage(out_dir: Path, layer: int, quantile: float) -> None:
     from easysteer.capture import capture
     from vllm.capture import SelectSpec
 
+    os.environ['VLLM_ENGINE_READY_TIMEOUT_S'] = '1800'
     engine = create_sleep_engine(
         ROOT / TEACHER,
         t_codec.support_size,
@@ -230,6 +230,7 @@ def run_teacher_stage(out_dir: Path, layer: int, quantile: float) -> None:
         multi_vector=False,
         enforce_eager=True,
         disable_autotune=True,
+        startup_seconds=1800,
     )
     scheduler = engine.llm_engine.vllm_config.scheduler_config
 

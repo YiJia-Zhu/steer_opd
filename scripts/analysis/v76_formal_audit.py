@@ -30,7 +30,7 @@ def totals(rows):
     )
 
 
-def history(run, name, steps):
+def history(run, name, steps, *, base=D):
     """Walk completed prior runs without moving any events into the extension."""
     plan = read(run / 'metadata/plan.json')
     target = plan['settings']['total_steps']
@@ -40,17 +40,17 @@ def history(run, name, steps):
     if start:
         previous = (ROOT / Path(plan['resume_source']['source_plan'])).parents[1]
         assert previous.name == run.name.replace(f'_step{target}_', f'_step{start}_')
-        events, paths = history(previous, name, start)
+        events, paths = history(previous, name, start, base=base)
     for line in (run / 'logs/training_events.jsonl').read_text().splitlines():
         event = json.loads(line)
         if event['event'] in ('optimizer_update_committed', 'solution_stats') and event['step'] <= steps:
             assert event['step'] > start
             events.append(event)
-    paths.extend(D / f'steps{target}' / name / f'{i:02d}' for i in range(start + 1, steps + 1))
+    paths.extend(base / f'steps{target}' / name / f'{i:02d}' for i in range(start + 1, steps + 1))
     return events, paths
 
 
-def main(steps):
+def main(steps, *, base=D, config_pattern='dapo_tpass_{name}_step{target}_rope32.json'):
     activate_verl()
     from transformers import AutoTokenizer
 
@@ -60,12 +60,13 @@ def main(steps):
     out = {'steps': steps, 'methods': {}, 'references': {}}
     for name in methods:
         target = 24 if steps <= 24 else steps
-        cfg = read(ROOT / f'configs/opd/dapo_tpass_{name}_step{target}_rope32.json')
+        cfg = read(ROOT / 'configs/opd' / config_pattern.format(name=name, target=target))
         (run,) = ROOT.glob('outputs/step_4_train/ablation/*/*/shared/' + cfg['run_name'])
         plan = read(run / 'metadata/plan.json')
+        assert (plan['student'], plan['teacher']) == (cfg['student'], cfg['teacher'])
         receipts.append(training_receipts(run, steps))
         assert receipts[-1] == receipts[0] and receipts[-1]['actor_rope_fp32']
-        events, paths = history(run, name, steps)
+        events, paths = history(run, name, steps, base=base)
         updates = [e for e in events if e['event'] == 'optimizer_update_committed']
         assert [e['step'] for e in updates] == list(range(1, steps + 1))
         assert all(e['metrics']['actor/lr'] == [1e-6] for e in updates)
@@ -106,7 +107,7 @@ def main(steps):
     out['pooled_training'] = dict(
         **paired([d], np.random.default_rng(42)), mean_var_pp2=float((100 * d).var(ddof=1) / len(d))
     )
-    atomic_json(D / f'formal_training_{steps}.json', out)
+    atomic_json(base / f'formal_training_{steps}.json', out)
     print(out['reference_uses'], out['questions_with_reference'], out['pooled_training'])
     for name, data in out['methods'].items():
         print(name, data['all'])

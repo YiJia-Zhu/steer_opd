@@ -1,0 +1,34 @@
+{
+  "schema": "dapo_tpass_opd_teacher_le8k_v1",
+  "source_split": "data/opd/dapo_tpass_splits_manifest_v1.json",
+  "source_split_sha256": "e3ee2dbdcea6fdcc2104083bd9d0d0ae5d59458885cfa61e3b7c38e627900855",
+  "source_opd_pool": "data/opd/dapo_tpass_n10336_opd_train_v1",
+  "source_questions": 10336,
+  "teacher_reference_rollouts": "outputs/step_1_rollout/dapo_teacher_16k_pp2_188_seed42/teacher_rollouts.json",
+  "teacher_reference_sha256": "d9a43777dbc98232969fc20161af1d3b808c221c0f198fbdd0e8aad1166da805",
+  "teacher_model_content_id": "d3a822f338b94cd8ba1cc4e3b2831372d89ca91b30b7396bcbacf46ea05b8a86",
+  "inherited_filter": "finish_reason in (None, 'stop') and stop_reason != 'repetition_detected' and graded_correct == True",
+  "max_teacher_tokens": 8192,
+  "length_field": "len(token_ids)",
+  "eligible": 8834,
+  "excluded_over_limit": 1502,
+  "batch_size": 32,
+  "reserved_tail_ids": [
+    "dapo-d8aaa64e63c81ef3c226b504",
+    "dapo-d8ad9c92cedf7acdd734e2dd"
+  ],
+  "train_questions": 8832,
+  "output_dir": "data/opd/dapo_tpass_le8k_n8832_opd_train_v1",
+  "order": "source_order",
+  "overlap_with_original_first_1024": 872,
+  "zero_overlap_verified_against": [
+    "data/opd/dapo_tpass_n2048_sft_train_v1",
+    "data/opd/dapo_probe_n1024_v1",
+    "data/opd/dapo_diag_n1024_v1"
+  ],
+  "sha256": {
+    "opd_teacher_le8k.jsonl": "bf872c866556e4fb8828ec7a793126a2a702f3cbc845988209cade681d6a1097",
+    "questions_source.json": "8e852f3a783a7b78e6e70377fce4f04ec010b7f89a1f6e597153710ef5a797d1",
+    "train_ids.json": "1357b2076a9a377e182a27a254733d66c203120b8674c0bce75b54a905fabc45"
+  }
+}

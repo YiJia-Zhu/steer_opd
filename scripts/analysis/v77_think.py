@@ -9,13 +9,15 @@ import torch
 
 from v77_stage import (BASE, CACHE, DEST, MODELS, TEACHER, ByteLevelCodec, activate_verl, bound, packet,
                        read, rewards, rows_for, save, sha, tokenizer)
+from v77_wait import SPLITS, partition
 
 ARMS = {"repel_sum": (True, -1), "bare_sum": (False, -1),
-        "positive_sum": (True, 0), "attract_sum": (True, 1)}
+        "positive_sum": (True, 0), "attract_sum": (True, 1),
+        **{name: (False, -1) for name in SPLITS}}
 ROOT = BASE / "qwen"
 
 
-def weights(arm, flags, pos, b):
+def weights(arm, flags, pos, b, *, rows=None, k=None, step=None):
     use_pos, sign = ARMS[arm]
     wins = Counter(q for q, ok, _ in flags if ok)
     assert set(Counter(q for q, _, _ in flags).values()) == {4}
@@ -25,6 +27,12 @@ def weights(arm, flags, pos, b):
         assert torch.all(p == (2*(1-wins[q]/4) if good else 0))
         assert bad or not x.any()
         result.append(p if good and use_pos else sign*x)
+    if arm in SPLITS:
+        if k != "qwen" or step not in (1, 2) or rows is None:
+            raise ValueError("Wait ablations require the original Qwen token ids")
+        result, stats = partition(arm, rows, flags, result, tokenizer(MODELS[k]))
+        save(ROOT/arm/f"wait{step}.json", stats)
+        print(arm, step, stats, flush=True)
     return result
 
 
@@ -40,7 +48,7 @@ def first(arms, k="qwen"):
     assert src["denominator"] == max(40000, sig["n"]) and src["lr"] == 1e-5
     flags = read(root/"grades1.json")["flags"]
     for arm in arms:
-        w = weights(arm, flags, sig["pos"], sig["b"])
+        w = weights(arm, flags, sig["pos"], sig["b"], rows=src["rows"], k=k, step=1)
         packet(k, src["rows"], arm, w, src["denominator"], lr=src["lr"], separate_sum=True)
 
 
@@ -88,7 +96,8 @@ def second(arm, collect, k="qwen"):
             ref, plain = [_span_means(align, torch.tensor(result[key]), "student", b[i].clone())
                           for key in ("ref", "p")]
             b[i] = (ref-plain).masked_fill(~mask, 0.)
-    packet(k, rows, arm, weights(arm, flags, pos, b), max(n, 40000), step=2, separate_sum=True)
+    w = weights(arm, flags, pos, b, rows=rows, k=k, step=2)
+    packet(k, rows, arm, w, max(n, 40000), step=2, separate_sum=True)
 
 
 def audit(arms, remote_source):

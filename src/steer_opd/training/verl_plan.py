@@ -282,6 +282,11 @@ def build_verl_plan(experiment, settings=None, loss=None):
         )
     if experiment.get('training', {}).get('actor_rope_fp32'):
         plan['actor_rope_fp32'] = True
+        # Olmo3 uses the Transformers backend in vLLM. Its rotary embedding
+        # still calls bmm in the rollout worker, outside the patched FSDP actor.
+        model_config = ROOT / plan['student'] / 'config.json'
+        if model_config.is_file() and read_json(model_config).get('model_type') == 'olmo3':
+            plan['olmo_rollout_fp32'] = True
     if experiment.get('p0_training'):
         from steer_opd.training.p0_protocol import evaluation_rows, gold_answers
 
@@ -408,6 +413,8 @@ def verl_overrides(plan):
             'actor_rollout_ref.rollout.enforce_eager': True,
             'actor_rollout_ref.actor.optim.override_optimizer_config': {'foreach': False},
         })
+    if plan.get('olmo_rollout_fp32'):
+        overrides['ray_kwargs.ray_init.runtime_env.env_vars.TRITON_F32_DEFAULT'] = 'ieee'
     if s.get('student_vllm_runner') is not None:
         overrides['ray_kwargs.ray_init.runtime_env.env_vars.VLLM_USE_V2_MODEL_RUNNER'] = (
             '1' if s['student_vllm_runner'] == 'v2' else '0'

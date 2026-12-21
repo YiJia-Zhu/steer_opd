@@ -4,7 +4,7 @@
                for p in inputs}
      deployment = asdict(settings)
 +    from steer_opd.training.v7 import SOLUTION_RULES, solution_manifest
-+    if experiment['training'].get('v7_pool') not in (True, 'smooth', 'odds', 'ties', *SOLUTION_RULES) or settings.alpha != 0 or loss.loss_type != 'traditional_opd':
++    if experiment['training'].get('v7_pool') not in (True, 'smooth', 'odds', 'ties', 'scaled_bonus', *SOLUTION_RULES) or settings.alpha != 0 or loss.loss_type != 'traditional_opd':
 +        raise ValueError('V7 requires an unsteered teacher and sampled OPD')
 +    if any(not str(q.get('answer', '')).strip() for q in original):
 +        raise ValueError('V7 requires a gold answer for every training question')
@@ -73,3 +73,70 @@
 -            'measurement':'same_rollout_pre_update','teacher':'actual_S-T_dynamic_steered_teacher',
 +            'measurement':'same_rollout_pre_update','teacher':'unsteered_teacher',
              'metric_version':METRIC_VERSION,'matching_rule_version':RULE_VERSION,
+--- a/src/steer_opd/training/scorer_service.py
++++ b/src/steer_opd/training/scorer_service.py
+@@ -162,7 +162,12 @@
+             target=batch_root(folder,plan)/'cache'/role/pending;done=target/'complete.json'
+             if not done.exists():
+-                if any(len(r['prompt_token_ids'])+len(r['token_ids'])+1>s['score_max_model_len'] for r in rows):
+-                    raise ValueError('Native scoring context exceeded; never truncate a student trajectory silently')
+-                usable=[i for i,r in enumerate(rows) if r['token_ids']];active=[rows[i] for i in usable]
++                from steer_opd.training.v7 import scoring_subset
++                rule = plan.get('v7_pool') if role == 'teacher' else None
++                usable, skipped = scoring_subset(rows, rule, s['score_max_model_len'])
++                active = [rows[i] for i in usable]
++                if rule == 'solution_reverse':
++                    event(logs, 'teacher_scoring_subset', step=rows[0]['dynamic_sv_step'],
++                          request_id=pending, scored=len(active), skipped_invalid=skipped,
++                          skipped_teacher_tokens=sum(len(rows[i]['token_ids']) for i in skipped))
+                 vectors = {}
+                 effective_alpha = s['alpha']
+@@ -539,5 +544,5 @@
+                         'sha256':file_sha256(target/'top16.pt.gz'),'assets':assets,
+                         'source_ids':request['source_ids']})
+-                extra_receipt={}
++                extra_receipt={'skipped_invalid': skipped}
+                 if role=='teacher' and plan['training_loss']['loss_type']=='self_contrastive_opd':
+                     from steer_opd.training.self_contrastive import score_masked_teacher
+--- a/src/steer_opd/training/scorer_client.py
++++ b/src/steer_opd/training/scorer_client.py
+@@ -166,4 +166,7 @@
+             name='student_anchor_logps' if role=='student_anchor' else role+'_logps'
+             for row,value in zip(output,values):row[name]=value
++            if role == 'teacher' and self.plan.get('v7_pool') == 'solution_reverse':
++                from steer_opd.training.v7 import bind_teacher_skips
++                bind_teacher_skips(rows, output, receipt['skipped_invalid'], self.plan['v7_pool'])
+             if role=='teacher' and self.plan['training_loss']['loss_type']=='self_contrastive_opd':
+                 if receipt.get('contrastive_sha256')!=file_sha256(folder/'contrastive_logps.pt'):
+--- a/src/steer_opd/training/verl_adapter.py
++++ b/src/steer_opd/training/verl_adapter.py
+@@ -31,4 +31,7 @@
+         if reply['alignment']['source_token_ids'] != ids:
+             raise ValueError('Scorer response is not bound to actual student rollout IDs')
++        if reply.get('teacher_skipped_invalid'):
++            counts.append(0)
++            continue
+         valid = reply['alignment']['alignment_mask']
+         if training_masks is not None:
+--- a/src/steer_opd/training/overlap_monitor.py
++++ b/src/steer_opd/training/overlap_monitor.py
+@@ -128,8 +128,10 @@
+         for row,s,reply in zip(rows,student,replies):
+             if reply['alignment']['source_token_ids']!=row['token_ids']:raise ValueError('Overlap prefix differs from OPD')
++            if reply.get('teacher_skipped_invalid'):
++                continue
+             if 'teacher_top16' not in reply:raise ValueError('Same-call teacher Top16 is unavailable')
+             packets.append((row,reply['alignment'],s,reply['teacher_top16']))
+         workers=min(len(packets),max(1,int(os.environ.get('STEER_OPD_METRIC_WORKERS','16'))))
+-        if workers==1:parts=[row_statistics(*p,self.codecs) for p in packets]
++        if workers<=1:parts=[row_statistics(*p,self.codecs) for p in packets]
+         else:
+             if self.pool is None:
+@@ -139,4 +141,7 @@
+             parts=list(self.pool.map(_work,packets,chunksize=2))
+         metrics=summarize_statistics(parts);metrics['overlap/cpu_wall_seconds']=time.monotonic()-began
++        if self.plan.get('v7_pool') == 'solution_reverse':
++            metrics['overlap/skipped_invalid_trajectories'] = len(rows) - len(packets)
++            metrics['overlap/scored_subset_tokens'] = sum(p['total_tokens'] for p in parts)
+         folder=ROOT/self.plan['output']/f'overlap/step_{step:06d}'
+         if not minimal(self.plan):save_top16(folder/'student_top16.pt.gz',student)

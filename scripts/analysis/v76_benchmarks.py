@@ -47,7 +47,7 @@ def details(left, right, b):
     )
 
 
-def analyze(names, step=2):
+def analyze(names, step=2, *, eval_dirs=None):
     assert 2 <= step <= 64 and names[0] == "vanilla" and len(set(names)) == len(names)
     stage = "quick" if step == 2 else "formal"
     folders = {}
@@ -56,9 +56,12 @@ def analyze(names, step=2):
     rows = {}
     summary = {}
     for name in names:
-        (folder,) = (ROOT / "outputs/step_5_eval/v7").glob(
-            f"{stage}_dapo_tpass_{name}_step{step}_*rope32_shared60"
-        )
+        if eval_dirs is None:
+            (folder,) = (ROOT / "outputs/step_5_eval/v7").glob(
+                f"{stage}_dapo_tpass_{name}_step{step}_*rope32_shared60"
+            )
+        else:
+            folder = eval_dirs[name]
         folders[name] = str(folder.relative_to(ROOT))
         values, prompts, slots, stops, run = panels[name] = panel(folder, step)
         receipts.append(training_receipts(run["run_dir"], step))

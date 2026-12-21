@@ -15,23 +15,24 @@
 +        raise ValueError('Formal extension requires one training pass or less and batch32 x4 OPD')
 --- a/src/steer_opd/training/resume_handover.py
 +++ b/src/steer_opd/training/resume_handover.py
-@@ -25,3 +25,14 @@
+@@ -25,3 +25,15 @@
          if source.get(name)!=plan.get(name):raise ValueError(f'Resume training question pool differs: {name}')
 -    ignore={'run_name','monitor_overlap'}
 +    step = int(path.name.removeprefix('global_step_'))
-+    if (source['run_purpose'] != 'formal_training' or step != source['settings']['total_steps']
++    if (source['run_purpose'] != 'formal_training' or step > source['settings']['total_steps']
 +            or not step < plan['settings']['total_steps']
++            or plan['settings']['score_max_model_len'] < source['settings']['score_max_model_len']
 +            or source['settings'].get('lr_scheduler', 'constant') != 'constant'
 +            or plan['settings'].get('lr_scheduler', 'constant') != 'constant'):
-+        raise ValueError('Extend a completed constant-LR formal run to a later step')
++        raise ValueError('Extend a constant-LR formal run from a committed checkpoint to a later step without shrinking teacher context')
 +    for key in ('sv_protocol', 'sv_reference_rollouts', 'sv_history_probe', 'tokenizer_paths',
 +                'verl_revision', 'sv_mode', 'baseline_method', 'p0_training',
 +                'actor_rope_fp32', 'v7_pool', 'solution_cache'):
 +        if source.get(key) != plan.get(key):
 +            raise ValueError(f'Resume changes {key}')
-+    ignore = {'run_name', 'total_steps', 'save_freq', 'evaluation_freq'}
++    ignore = {'run_name', 'total_steps', 'save_freq', 'evaluation_freq', 'score_max_model_len'}
      old={k:v for k,v in source['settings'].items() if k not in ignore}
-@@ -35,3 +46,9 @@
+@@ -35,3 +47,9 @@
          return matches[0]
 -    for name in ('losses.py','verl_adapter.py','config.py','sleep_engine.py'):
 +    names = ['losses.py','verl_adapter.py','config.py','sleep_engine.py','verl_trainer.py',
@@ -42,7 +43,7 @@
 +        names.append('v7.py')
 +    for name in names:
          if computation_sha(source, name) != computation_sha(plan, name):
-@@ -44,3 +61,6 @@
+@@ -44,3 +62,6 @@
              return
 -    step=int(path.name.removeprefix('global_step_'))
 +    receipt = read_json(path / 'checkpoint.complete.json')
@@ -50,7 +51,7 @@
 +            or receipt['binding'] != digest({k:v for k,v in receipt.items() if k != 'binding'})):
 +        raise ValueError('Source checkpoint receipt does not match the plan')
      if not (source_root/'checkpoints/latest_checkpointed_iteration.txt').is_file():raise ValueError('Uncommitted source checkpoint')
-@@ -54,2 +74,10 @@
+@@ -54,2 +75,10 @@
             for p in required}
 +    for item in required:
 +        recorded = receipt['files'][str(item.relative_to(path))]
@@ -61,7 +62,7 @@
 +        files[stored_path(anchor)] = {'sha256':file_sha256(anchor), 'size':anchor.stat().st_size,
 +                                     'mtime_ns':anchor.stat().st_mtime_ns}
      plan['resume_source']={'checkpoint':stored_path(path),'step':step,
-@@ -58,2 +86,20 @@
+@@ -58,2 +87,20 @@
          'change':'Compatible run transfer; model, optimizer, scheduler, RNG and dataloader restored'}
 +
 +
@@ -82,7 +83,7 @@
 +        raise ValueError('Invalid V5.1 anchor')
 +    atomic_torch(ROOT / plan['output'] / 'metadata' / name, {**data, 'plan_binding':plan['binding']})
  
-@@ -73,2 +119,4 @@
+@@ -73,2 +120,4 @@
      source=plan.get('resume_source')
 +    if plan.get('external_evaluation'):
 +        return  # Preserve complete source checkpoints for independent reproducibility.

@@ -17,6 +17,10 @@ def read(path):
 def rules(a,b,u):
     clip=lambda x,y:np.clip(x,np.minimum(y,0),np.maximum(y,0))
     return dict(external=a,self=b,average=.5*(a+b),projected=clip(a,b),shuffled=clip(a,u),
+                reference_lift=a+b,reference_lift_null=a+u,
+                soft_vote=.5*(np.tanh(a*.5)+np.tanh(b*.5)),
+                soft_vote_null=.5*(np.tanh(a*.5)+np.tanh(u*.5)),
+                soft_vote_external=.5*np.tanh(a*.5),
                 placebo=a-u,common=a-clip(b,u),reverse=a-b,
                 agreement=a*(a*b>0),average_shuffled=.5*(a+u),
                 half=.5*(a+b)*((a+b)*a>0),half_shuffled=.5*(a+u)*((a+u)*a>0),
@@ -149,7 +153,9 @@ def compare():
                 D=stats(scale*vals['D']),style_abs=stats(scale*y[:,1]),math=stats(scale*y[:,3]))
         report['arms'][key]=entry
     comparisons={}
-    for x,y in [('projected','shuffled'),('projected','external'),('projected','average'),
+    for x,y in [('reference_lift','reference_lift_null'),('reference_lift','external'),
+                ('soft_vote','soft_vote_null'),('soft_vote','soft_vote_external'),
+                ('projected','shuffled'),('projected','external'),('projected','average'),
                 ('half','half_shuffled'),('half','average'),('half','external'),
                 ('common','external'),('common','placebo'),('common','reverse'),
                 ('discount','discount_shuffled'),('discount','external'),

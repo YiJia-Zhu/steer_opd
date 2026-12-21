@@ -152,7 +152,8 @@ def test_direction_from_batch_packs_kappa_and_fallback(dynamic):
     [
         ("data/opd/ot3_n1024_all_train_seed42_v1", 1024),
         ("data/opd/dapo_n14336_all_train_v1", 14336),
-        ("data/opd/dapo_tpass_n12384_all_train_v1", 12384),
+        ("data/opd/dapo_tpass_n10336_opd_train_v1", 10336),
+        ("data/opd/dapo_tpass_n2048_sft_train_v1", 2048),
     ],
 )
 def test_build_verl_plan_accepts_all_clean_train_pools(data_dir, expected_n):

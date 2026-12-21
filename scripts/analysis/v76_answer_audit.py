@@ -64,11 +64,11 @@ def method(rows, gold):
     return counts, examples, metrics
 
 
-def main(formal, step=None):
+def main(formal, step=None, *, base=D):
     activate_verl()
     step = (step or 24) if formal else 2
     suffix = str(step) if formal else ''
-    data, methods, metrics = read(D / f'benchmarks{suffix}.json'), {}, defaultdict(dict)
+    data, methods, metrics = read(base / f'benchmarks{suffix}.json'), {}, defaultdict(dict)
     assert data['vs_vanilla']['step'] == step
     gold = gold_answers()
     for m in data['folders']:
@@ -85,7 +85,7 @@ def main(formal, step=None):
             print(name, m, v['delta_pp'], v['ci95_pp'], v['var_pp2'])
         report['comparisons'][name] = result
     assert report['comparisons']['official']['methods'] == data['vs_vanilla']['methods']
-    atomic_json(D / f'answer_audit{suffix}.json', report)
+    atomic_json(base / f'answer_audit{suffix}.json', report)
 
 
 if __name__ == '__main__':

@@ -8,7 +8,7 @@
     "student": "assets/models/Qwen3-4B",
     "teacher": "assets/metadata/Qwen3.5-35B-A3B"
   },
-  "input_data_dir": "data/opd/dapo_tpass_n12384_all_train_v1",
+  "input_data_dir": "data/opd/dapo_tpass_n10336_opd_train_v1",
   "retention_policy": "minimal_v1",
   "gpu": {
     "ids": [

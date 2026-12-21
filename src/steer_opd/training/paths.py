@@ -24,6 +24,12 @@ def stored_path(value):
 def training_output_dir(experiment, run_name, pair):
     from steer_opd.stage_io import safe_name
     root = training_path(experiment.get('train_output_root', DEFAULT_TRAIN_ROOT))
+    # Keep earlier experiments at their frozen paths, including the original Olmo DAPO pool.
+    student = Path(experiment.get('student', '')).name
+    dataset = Path(experiment.get('input_data_dir', '')).name
+    if student and student != 'Qwen3-4B' and dataset == 'dapo_tpass_n10336_opd_train_v1':
+        teacher = safe_name(Path(experiment['teacher']).name)
+        pair = f'T_{teacher}_S_{safe_name(student)}/{dataset}/shared'
     return root/'step_4_train/ablation'/pair/safe_name(run_name)
 
 

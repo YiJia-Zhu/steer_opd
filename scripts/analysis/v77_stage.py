@@ -19,6 +19,8 @@ from steer_opd.training.verl_entry import activate_verl
 
 BASE = CACHE / "v77"
 TEACHER = "Qwen3.5-35B-A3B"
+SHARED_ARMS = ("u78_shared", "u78_js", "u78_prior", "u78_half", "u78_token", "u78_valid", "u78_fisher",
+               "u78_pure", "u78_full", "u78_skew", "u78_cold", "u78_both", "u78_loo")
 TOPD_ARMS = ("topd", "anchored")
 ALL_ROWS = (None, "vanilla", "filtered", *TOPD_ARMS)
 GRID = {"sensitivity": ("exp", "sum"), **{
@@ -341,7 +343,8 @@ def prepare_self_only(k):
     packet(k, r["rows"], "self_only", s["b"], max(n_wrong, 40000), lr=r["lr"])
 
 
-def packet(k, rows, arm, adv, denom, step=1, lr=1e-5, probe=None, *, separate_sum=False):
+def packet(k, rows, arm, adv, denom, step=1, lr=1e-5, probe=None, *, separate_sum=False,
+           support=None, support_sources=None, fisher_source=None):
     folder = BASE / k / arm
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"step{step}.pt"
@@ -353,6 +356,16 @@ def packet(k, rows, arm, adv, denom, step=1, lr=1e-5, probe=None, *, separate_su
         original.append(read(DEST / "qwen_remote.json")["content_id"])
     obj = dict(mode="update", arm=arm, step=step, originals=original, rows=compact, weights=adv,
                denominator=denom, lr=lr, grades=sha((folder if step == 2 else folder.parent) / f"grades{step}.json"))
+    if (arm == "u78_fisher") != bool(fisher_source):
+        raise ValueError("Wrong outcome trace source")
+    if fisher_source:
+        obj["fisher_source"] = fisher_source
+    if arm in SHARED_ARMS:
+        if not support or not support_sources:
+            raise ValueError("Missing teacher alternatives")
+        obj.update(support=support, support_sources=support_sources)
+    elif support is not None or support_sources is not None:
+        raise ValueError("Unexpected alternative-action scores")
     if arm == "gate":
         if not probe:
             raise ValueError("Missing teacher-independent reward probe")
@@ -368,13 +381,25 @@ def packet(k, rows, arm, adv, denom, step=1, lr=1e-5, probe=None, *, separate_su
             obj["style"], obj["merge"] = BRANCH_RULES[arm]
     if step == 2:
         prev = bound(folder / "step1.pt", folder / "update1.json")
-        assert prev["arm"] == arm and prev["lr"] == lr
+        if arm == "u78_full" and (folder/"reuse.json").exists():
+            from v78_full import reuse
+            if prev != reuse(k):
+                raise ValueError("Unverified reused update")
+        else:
+            assert prev["arm"] == arm
+        assert prev["lr"] == lr
         obj.update(parent=prev["updated_model"], first_grad=prev["gradient_sha256"])
     if path.exists():
         old = torch.load(path, map_location="cpu", weights_only=True)
         verify = obj.copy()
         for key in (["weights", "anchor", "wrong"] if arm == "gate" else ["weights"]):
             assert all(torch.equal(x, y) for x, y in zip(old.pop(key), verify.pop(key), strict=True))
+        if arm in SHARED_ARMS:
+            previous, current = old.pop("support"), verify.pop("support")
+            assert previous.keys() == current.keys()
+            for i, item in current.items():
+                assert previous[i].keys() == item.keys()
+                assert all(torch.equal(previous[i][key], value) for key, value in item.items())
         assert old == verify
     else:
         from steer_opd.resumable_core import atomic_torch

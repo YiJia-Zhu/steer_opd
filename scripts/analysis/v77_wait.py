@@ -1,4 +1,4 @@
-"""Two-step Qwen control: reinforce standalone 'wait' on normal wrong rollouts only."""
+"""Independent controls for the contribution of standalone Wait actions on Qwen."""
 import argparse
 from collections import Counter
 import re
@@ -13,6 +13,7 @@ ARM = 'wait_only'
 WAIT = re.compile(r'\bwait\b', re.IGNORECASE)
 # Qwen3-4B encodes these words with or without one leading space.
 WAIT_IDS = {14190, 13824, 11489, 3783, 71032, 54390}
+SPLITS = ("no_wait_sum", "raw_wait_sum")
 
 
 def wait_indices(y, decode):
@@ -26,6 +27,41 @@ def wait_indices(y, decode):
     if len(hits) != len(ends):
         raise ValueError('Standalone wait did not align to a single Qwen token')
     return hits
+
+
+def split_wait(y, full, decode):
+    """Partition original signed weights without changing either scale or prefix."""
+    if full.shape != (len(y),) or not torch.isfinite(full).all():
+        raise ValueError("One finite weight required per token")
+    mask = torch.zeros_like(full, dtype=torch.bool)
+    mask[wait_indices(y, decode)] = True
+    removed = full.masked_fill(mask, 0.)
+    kept = full.masked_fill(~mask, 0.)
+    assert torch.equal(removed + kept, full) and not (removed * kept).any()
+    return removed, kept, mask
+
+
+def partition(arm, rows, flags, full, tok):
+    """Apply the specified intervention only to normal wrong answers in this batch."""
+    index = SPLITS.index(arm)
+    selected, counts = [], Counter()
+    energy = total = 0.
+    for row, (_, good, wrong), w in zip(rows, flags, full, strict=True):
+        if not wrong:
+            assert not w.any()
+            selected.append(w)
+            continue
+        assert not good
+        parts = split_wait(row["token_ids"], w, tok.decode)
+        selected.append(parts[index])
+        wait, mask = parts[1:]
+        counts.update(matched=int(mask.sum()), positive=int((wait > 0).sum()),
+                      negative=int((wait < 0).sum()), active_rows=int(bool(wait.any())))
+        energy += float(wait.double().square().sum())
+        total += float(w.double().square().sum())
+    if not total or not any(v.any() for v in selected):
+        raise ValueError("No nonzero actions for this intervention")
+    return selected, dict(**counts, token_energy_share=energy/total)
 
 
 def prepare(step):

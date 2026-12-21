@@ -69,10 +69,19 @@ def training_inputs(run, step):
     config = json.loads((root/'verl_config.json').read_text())
     spec = {k: plan[k] for k in ('seed','training_loss','sampling_policy','verl_revision','request_seed_policy')}
     spec['actor_rope_fp32'] = plan.get('actor_rope_fp32', False)
+    precision = config.get('ray_kwargs', {}).get('ray_init', {}).get('runtime_env', {}).get('env_vars', {}).get(
+        'TRITON_F32_DEFAULT'
+    )
+    if plan.get('olmo_rollout_fp32') or precision:
+        if not plan.get('olmo_rollout_fp32') or precision != 'ieee':
+            raise ValueError(f'Inconsistent Olmo rollout precision at {run}')
+        spec['olmo_rollout_fp32'] = True
     spec['models'] = plan['assets']['model_content_ids']
     spec['settings'] = {k: plan['settings'][k] for k in ('learning_rate','train_batch_size','rollout_n',
-        'presence_penalty','max_response_length','mask_repetitive_suffix','score_max_model_len',
+        'presence_penalty','max_response_length','mask_repetitive_suffix',
         'evaluation_max_response_length','rollout_memory','teacher_memory')}
+    if plan['settings']['score_max_model_len'] < 24576:
+        raise ValueError(f'Unexpectedly small teacher scoring context: {plan["settings"]["score_max_model_len"]}')
     spec['scheduler'] = config['actor_rollout_ref']['actor']['optim']['lr_scheduler_type']
     if config['data']['shuffle'] or Path(plan['output']).resolve()!=Path(run).resolve():
         raise ValueError(f'Unexpected data order or run path: {run}')
@@ -102,29 +111,36 @@ def training_inputs(run, step):
         records.append({k:r[k] for k in ('question_ids','seeds','temperature','top_p','top_k',
                         'presence_penalty','repetition_detection','max_new_tokens')})
         records[-1]['prompts'] = [row['prompt'] for row in rows]
+        records[-1]['score_max_model_len'] = plan['settings']['score_max_model_len']
     return spec, records
 
 
 def training_receipts(run, step):
     spec, records = training_inputs(run, step)
+    # Record every segment, including the steps before a checkpoint transfer.
+    spec['teacher_context_by_step'] = [r.pop('score_max_model_len') for r in records]
     spec['rollout_inputs_sha256'] = sha256(json.dumps(records,sort_keys=True).encode()).hexdigest()
     return spec
 
 
-def compare_pair(step, control, trial, label='v7'):
+def compare_pair(step, control, trial, label='v7', *, allow_context_change=False):
     ref, new = panel(control, step), panel(trial, step)
     if ref[1] != new[1] or ref[3].keys() != new[3].keys():
         raise ValueError('Question IDs, prompts or sample slots do not match')
     if ref[4]['run_dir'] == new[4]['run_dir'] or label == 'vanilla':
         raise ValueError('Expected distinct training runs and method labels')
     left, right = (training_receipts(x[4]['run_dir'], step) for x in (ref, new))
-    if left != right:
-        raise ValueError(f'Unmatched training conditions: {[k for k in left if left[k]!=right[k]]}')
+    differences = {k for k in left if left[k] != right[k]}
+    if differences and not (allow_context_change and differences == {'teacher_context_by_step'}):
+        raise ValueError(f'Unmatched training conditions: {sorted(differences)}')
     result = compare_scores(step, {'vanilla': ref[0], label: new[0]})
-    result['training_conditions'] = left
+    result['training_conditions'] = {k: v for k, v in left.items() if k not in differences}
+    result['matched_teacher_context'] = not differences
     for key, data in [('vanilla', ref), (label, new)]:
         item = result['methods'][key]
         item['run_dir'] = data[4]['run_dir']
+        item['teacher_context_by_step'] = (left if key == 'vanilla' else right)['teacher_context_by_step']
+        item['score_max_model_len'] = json.loads((Path(data[4]['run_dir']) / 'metadata/plan.json').read_text())['settings']['score_max_model_len']
         item['variance_of_mean_pp2'] = variances(data[0])
         item['aime_slot_pct'] = (100 * data[2]['AIME2025']).tolist()
         item['aime_slot_var_pp2'] = float(np.var(item['aime_slot_pct'], ddof=1))
@@ -147,8 +163,11 @@ if __name__ == '__main__':
     parser.add_argument('trial', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--label', default='v7')
+    parser.add_argument('--allow-context-change', action='store_true',
+                        help='Reproduce historical comparisons and explicitly flag mismatched teacher contexts')
     args = parser.parse_args()
-    results = compare_pair(args.step, args.control, args.trial, args.label)
+    results = compare_pair(args.step, args.control, args.trial, args.label,
+                           allow_context_change=args.allow_context_change)
     args.output.parent.mkdir(exist_ok=True, parents=True)
     args.output.write_text(json.dumps(results, indent=2)+'\n')
     print(json.dumps(results['comparisons'], indent=2))

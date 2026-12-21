@@ -22,8 +22,24 @@ class _RolloutServer:
         return output
 
 
+def token_builder_model_type(model_type, tokenizer):
+    """Select veRL's DeepSeek V3/R1 text boundary handler for R1-Distill-Qwen."""
+    if model_type == 'qwen2' and getattr(tokenizer, 'eos_token', None) == '<｜end▁of▁sentence｜>':
+        added = tokenizer.get_added_vocab()
+        if '<｜Assistant｜>' in added and '<｜User｜>' in added and '<|im_end|>' not in added:
+            return 'deepseek_v3'
+    return model_type
+
+
 class TrajectorySeedAgentLoop(SingleTurnAgentLoop):
     def __init__(self, *args, **kwargs):
+        # Only the single-turn text builder consumes this argument. The actor,
+        # sampler and saved Hugging Face config retain the real Qwen2 architecture.
+        tok = kwargs.get('tokenizer') if len(args) < 3 else args[2]
+        if 'hf_model_type' in kwargs:
+            kwargs['hf_model_type'] = token_builder_model_type(kwargs['hf_model_type'], tok)
+        elif len(args) > 6:
+            args = (*args[:6], token_builder_model_type(args[6], tok), *args[7:])
         super().__init__(*args, **kwargs)
         self.server_manager = _RolloutServer(self.server_manager)
 

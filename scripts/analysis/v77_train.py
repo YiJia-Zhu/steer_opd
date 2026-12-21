@@ -1,6 +1,7 @@
 """FP32 master weights and AdamW state for exactly one or two full-batch updates."""
 from hashlib import sha256
 import math
+import os
 from pathlib import Path
 import time
 
@@ -13,6 +14,20 @@ def fingerprint(path):
         for block in iter(lambda: stream.read(16 << 20), b""):
             h.update(block)
     return h.hexdigest()
+
+
+def gradient_path(dest, task):
+    """Allow a two-step job to own an anonymous, non-persistent CPU buffer."""
+    handle = os.getenv("V78_GRADIENT_FD")
+    if not handle:
+        return dest / "gradient1.pt"
+    path = Path("/proc/self/fd") / str(int(handle))
+    if (task["arm"] not in ("u78_prior", "u78_half", "u78_token", "u78_valid", "u78_fisher", "u78_pure",
+                            "u78_full", "u78_skew", "u78_cold", "u78_both", "u78_loo")
+            or not os.readlink(path).startswith("/memfd:v78-gradient ")
+            or (task["step"] == 1 and path.stat().st_size)):
+        raise ValueError("Invalid temporary gradient buffer")
+    return path
 
 
 @torch.no_grad()
@@ -132,6 +147,8 @@ def update(task, path, dest, fraction, checkpoint_content_id):
     step, lr, rows, weights = task["step"], task["lr"], task["rows"], task["weights"]
     assert step in (1, 2) and len(rows) == len(weights) == 128 and task["denominator"] > 0
     assert all(w.shape == (len(r["token_ids"]),) and torch.isfinite(w).all() for r, w in zip(rows, weights))
+    if task["arm"] == "u78_pure" and any(w.any() for w in weights):
+        raise ValueError("Pure JS cannot include outcome rewards")
     assert checkpoint_content_id(path) in task["originals"] and torch.cuda.device_count() == 1
     torch.manual_seed(42)
     torch.cuda.set_per_process_memory_fraction(fraction)
@@ -140,7 +157,8 @@ def update(task, path, dest, fraction, checkpoint_content_id):
         path, dtype=torch.float32, device_map="cuda:0", local_files_only=True,
         attn_implementation="flash_attention_2")
     configure_actor_rope(model)
-    previous = dest / "gradient1.pt"
+    previous = gradient_path(dest, task)
+    resident = previous.parent != dest
     cached = None
     if step == 2:
         assert fingerprint(previous) == task["first_grad"]
@@ -160,12 +178,43 @@ def update(task, path, dest, fraction, checkpoint_content_id):
                 actual = p.detach().to(dtype=torch.bfloat16, device="cpu")
                 if not torch.equal(actual, f.get_tensor(name)):
                     raise ValueError(f"Reconstructed actor differs at {name}")
-    print("backward", step, task["arm"], sum(len(w) for w in weights if w.any()), flush=True)
+    divergence = {"u78_shared": "reverse", "u78_js": "js", "u78_prior": "prior",
+                  "u78_half": "js_half", "u78_token": "js", "u78_valid": "js_half",
+                  "u78_fisher": "js_half", "u78_pure": "js_half", "u78_full": "js_half",
+                  "u78_skew": "js_skew", "u78_cold": "js_cold", "u78_both": "js_both",
+                  "u78_loo": "js_cold"}.get(task["arm"])
+    if (task["arm"] == "u78_fisher") != bool(task.get("fisher_source")):
+        raise ValueError("Missing or unexpected outcome trace")
+    shared = divergence is not None
+    if shared != ("support" in task) or shared != ("support_sources" in task):
+        raise ValueError("Incorrect shared teacher binding")
+    print("backward", step, task["arm"],
+          sum(len(w) for i, w in enumerate(weights) if i in task.get("support", {}) or w.any()), flush=True)
     start = time.monotonic()
     model.train()
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     extra = {}
-    if task["arm"] == "gate":
+    if resident:
+        extra["gradient_storage"] = "job_memory"
+    if shared:
+        from v78_shared_loss import backward as shared_backward
+        opts = {}
+        if task["arm"] in ("u78_cold", "u78_both", "u78_loo"):
+            extra.update(candidate_temperature=.7)
+        if task["arm"] == "u78_loo":
+            extra.update(reward_baseline="other_three")
+        if task["arm"] == "u78_both":
+            extra.update(outcome_loss="normalized_js")
+        if task["arm"] == "u78_full":
+            opts["horizon"] = 16384
+            extra.update(opts)
+        shared_backward(model, rows, weights, task["denominator"], task["support"], criterion=divergence, **opts)
+        backward = shared_backward
+        extra.update(criterion=divergence, shared_source=fingerprint(Path(shared_backward.__code__.co_filename)),
+                     support_sources=task["support_sources"],
+                     shared_rows=sum(len(x["positions"]) for x in task["support"].values()))
+        print("shared", extra, flush=True)
+    elif task["arm"] == "gate":
         extra["gate"] = gated_backward(model, task, backward)
         print("gate", extra["gate"], flush=True)
     elif "merge" in task or task["arm"] == "pcgrad":
@@ -180,9 +229,10 @@ def update(task, path, dest, fraction, checkpoint_content_id):
         raise ValueError("Empty update")
     print("norm", norm, "elapsed", time.monotonic() - start, flush=True)
     if step == 1:
-        tmp = previous.with_suffix(".part")
+        tmp = previous if resident else previous.with_suffix(".part")
         torch.save({n: p.grad.detach().cpu() for n, p in model.named_parameters()}, tmp)
-        tmp.replace(previous)
+        if not resident:
+            tmp.replace(previous)
     for name, p in model.named_parameters():
         advance(p, p.grad, lr, cached[name] if cached is not None else None)
         p.grad = None

@@ -55,7 +55,7 @@ def source_snapshot():
     return {"id": identity, "bundle": str(target.relative_to(ROOT))}
 
 
-def snapshot():
+def snapshot(*, replay_capacity=False):
     output = subprocess.check_output([
         "nvidia-smi", "--query-gpu=index,uuid,name,memory.used,utilization.gpu,driver_version",
         "--format=csv,noheader,nounits",
@@ -66,12 +66,25 @@ def snapshot():
     processes = [(row[0].strip(), int(row[1])) for row in csv.reader(io.StringIO(apps)) if len(row) >= 2]
     occupied = {uuid for uuid, pid in processes}
     project_owned = {uuid for uuid, pid in processes if process_ticks(pid) is not None}
+    capacity = {}
+    if replay_capacity:
+        extra = subprocess.check_output([
+            'nvidia-smi', '--query-gpu=uuid,memory.free,utilization.memory,power.draw,power.limit',
+            '--format=csv,noheader,nounits',
+        ], text=True)
+        for uid, free, bandwidth, power, limit in csv.reader(io.StringIO(extra)):
+            try:
+                capacity[uid.strip()] = dict(free_mib=int(free), memory_utilization=int(bandwidth),
+                                              power_w=float(power), power_limit_w=float(limit))
+            except ValueError:
+                continue
     rows = []
     for row in csv.reader(io.StringIO(output)):
         index, uuid, name, memory, utilization, driver = [value.strip() for value in row]
         rows.append({"index": int(index), "uuid": uuid, "name": name,
                      "memory_mib": int(memory), "utilization": int(utilization),
-                     "has_compute_process": uuid in occupied, "project_owned": uuid in project_owned, "driver_version":driver})
+                     "has_compute_process": uuid in occupied, "project_owned": uuid in project_owned,
+                     "driver_version":driver, **capacity.get(uuid, {})})
     return rows
 
 
@@ -88,12 +101,29 @@ def parse_gpu_ids(value):
     return ids
 
 
-def select_idle(first,second,leased,count,gpu_ids=None):
+def select_idle(first,second,leased,count,gpu_ids=None, *, shared_h200_eval=False, frozen_probe=False,
+                limited_replay=False):
+    def available(row):
+        if idle(row):
+            return True
+        if limited_replay:
+            # GPU busy time alone does not measure spare throughput. Only one
+            # frozen replay may use this path, with a 52% memory ceiling.
+            return ('H200' in row['name'] and row['index'] == 0 and not row['project_owned']
+                    and row['memory_mib'] <= 32768 and row.get('free_mib', 0) >= 110 * 1024
+                    and 0 <= row.get('memory_utilization', -1) <= 6
+                    and 0 < row.get('power_w', 0) <= row.get('power_limit_w', 0) * .25)
+        if frozen_probe:
+            return ('H200' in row['name'] and not row['project_owned']
+                    and row['memory_mib'] <= 8192 and row['utilization'] <= 70)
+        return (shared_h200_eval and 'H200' in row['name'] and not row['project_owned']
+                and row['memory_mib'] <= 2048 and row['utilization'] <= 1)
+
     rows={r['index']:r for r in second}
     ids=list(rows) if gpu_ids is None else gpu_ids
     if set(ids)-set(rows):raise ValueError(f'Unknown physical GPU IDs: {set(ids)-set(rows)}')
-    earlier={r['uuid'] for r in first if idle(r)}
-    return [rows[i] for i in ids if idle(rows[i]) and rows[i]['uuid'] in earlier
+    earlier={r['uuid'] for r in first if available(r)}
+    return [rows[i] for i in ids if available(rows[i]) and rows[i]['uuid'] in earlier
             and rows[i]['uuid'] not in leased][:count]
 
 
@@ -174,12 +204,41 @@ def main():
     parser.add_argument("--wait-seconds", type=int, default=0)
     parser.add_argument("--max-project-gpus", type=int, default=2)
     parser.add_argument("--gpu-ids",help="Only these physical nvidia-smi indices, in preference order")
+    parser.add_argument("--shared-h200-eval", action="store_true",
+                        help="For evaluation or a capped offline pilot, allow a quiet H200 with <=2 GiB in use")
+    parser.add_argument("--frozen-probe", action="store_true",
+                        help="Collect, score or replay a frozen 32-question batch on a lightly occupied local H200")
+    parser.add_argument('--limited-replay', action='store_true',
+                        help='One capped offline replay on local H200 with low power and memory activity')
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command or not 1 <= args.count <= args.max_project_gpus <= 2:
         parser.error("A command is required; project GPU limit is1 or2")
     gpu_ids=parse_gpu_ids(args.gpu_ids)
+    if args.limited_replay:
+        arm = os.getenv('PILOT_ARMS', '')
+        if (args.frozen_probe or args.shared_h200_eval or args.count != 1 or args.max_project_gpus != 1
+                or gpu_ids != [0] or command != [sys.executable, '-u', 'scripts/analysis/v7_pilot.py']
+                or not arm or ',' in arm or not 0 < float(os.getenv('V7_MEMORY_FRACTION', '1')) <= .52):
+            parser.error('Limited replay requires a single capped offline pilot arm on H200 GPU 0')
+    if args.frozen_probe:
+        from analysis.v76_paths import TAGS
+        frozen = (len(command) == 4 and command[:2] == [sys.executable, '-u']
+                  and command[2] in ('scripts/analysis/v76_first.py', 'scripts/analysis/v76_freeze.py')
+                  and command[3] in TAGS and command[3].endswith('_sft54'))
+        replay = (command == [sys.executable, '-u', 'scripts/analysis/v7_pilot.py']
+                  and 0 < float(os.getenv('V7_MEMORY_FRACTION', '1')) <= 0.52)
+        if (args.shared_h200_eval or args.count != 1 or args.max_project_gpus != 1 or gpu_ids != [0]
+                or not (frozen or replay)):
+            parser.error('Only the fixed offline first batch may use --frozen-probe')
+    if args.shared_h200_eval:
+        suite = command[:3] == [sys.executable, '-u', 'scripts/eval_quick_suite.py']
+        pilot = (command == [sys.executable, '-u', 'scripts/analysis/v7_pilot.py']
+                 and 0 < float(os.getenv('V7_MEMORY_FRACTION', '1')) <= 0.52)
+        if (args.count != 1 or args.max_project_gpus != 1 or gpu_ids != [0]
+                or not (suite or pilot)):
+            parser.error('Shared evaluation requires the single-card evaluation launcher on GPU 0')
     if gpu_ids is not None and len(gpu_ids)<args.count:
         parser.error('Selected GPU pool is smaller than the requested tensor parallelism')
     run_dir = args.run_dir.resolve()
@@ -202,12 +261,16 @@ def main():
             fcntl.flock(lock, fcntl.LOCK_EX)
             leases = json.loads(lease_path.read_text()) if lease_path.exists() else []
             leases = [lease for lease in leases if process_ticks(lease["pid"]) == lease["start_ticks"] and lease["start_ticks"] is not None]
-            first = snapshot()
+            first = snapshot(replay_capacity=args.limited_replay)
             time.sleep(2)
-            second = snapshot()
+            second = snapshot(replay_capacity=args.limited_replay)
             leased = {uuid for lease in leases for uuid in lease["uuids"]}
             own = leased | {row["uuid"] for row in second if row.get("project_owned")}
-            selected = select_idle(first,second,leased,args.count,gpu_ids)
+            selected = select_idle(first,second,leased,args.count,gpu_ids,
+                                   shared_h200_eval=args.shared_h200_eval, frozen_probe=args.frozen_probe,
+                                   limited_replay=args.limited_replay)
+            if args.limited_replay and any('H200' not in r['name'] for r in selected):
+                selected = []
             if len(own)+args.count > args.max_project_gpus:
                 selected = []
             if len(selected) == args.count:
@@ -219,6 +282,12 @@ def main():
                 record = {"started_at": dt.datetime.now(dt.timezone.utc).isoformat(), "cwd": str(ROOT),
                     "command": command, "gpus": selected, "before": [first, second], "supervisor_pid": os.getpid(),
                     "queue_wait_seconds":time.monotonic()-queued_monotonic}
+                if args.shared_h200_eval:
+                    record["shared_h200_eval"] = True
+                if args.frozen_probe:
+                    record["frozen_probe"] = True
+                if args.limited_replay:
+                    record['limited_replay'] = dict(arm=arm, memory_fraction=float(env['V7_MEMORY_FRACTION']))
                 record["source_revision"] = source_snapshot()
                 log = (run_dir / "stdout.log").open("xb")
                 try:

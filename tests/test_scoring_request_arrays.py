@@ -133,6 +133,7 @@ def test_client_scorer_roundtrip_and_cache_keep_original_alignment(tmp_path, mon
     client = object.__new__(client_module.ScorerClient)
     client.folder = tmp_path/'scorer'
     client.plan = {'binding': 'plan42', 'output': str(tmp_path), 'assets': {'model': 'frozen'},
+                   "training_loss": {"loss_type": kind},
                    'settings': {'monitor_overlap': True}}
     if policy:client.plan['retention_policy']=policy
     client.pending_request=None
@@ -141,6 +142,7 @@ def test_client_scorer_roundtrip_and_cache_keep_original_alignment(tmp_path, mon
     client.codecs = {}
     client.roles = list(request['rows'][0]['native'])
     client.states = dict.fromkeys(client.roles, 'asleep')
+    client.idle_states = client.states.copy()
     client.shared_phase = True
     calls = []
     client._wait = lambda predicate: predicate() or pytest.fail('Missing committed scorer reply')

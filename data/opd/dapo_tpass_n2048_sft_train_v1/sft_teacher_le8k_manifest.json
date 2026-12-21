@@ -1,0 +1,9 @@
+{
+  "schema": "dapo_tpass_sft_teacher_le8k_v1",
+  "source_sft_pool": "data/opd/dapo_tpass_n2048_sft_train_v1",
+  "teacher_rollouts": "outputs/step_1_rollout/dapo_teacher_16k_pp2_188_seed42/teacher_rollouts.jsonl",
+  "max_teacher_tokens": 8192,
+  "total_sft_pool_questions": 2048,
+  "kept_le8k_questions": 1726,
+  "sft_teacher_le8k_sha256": "587be1372c0e8c56e4cef867d2776afc140c9c7842f0e843fc18a53db5aca79d"
+}

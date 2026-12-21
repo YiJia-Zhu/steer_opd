@@ -39,18 +39,27 @@ def first_batch(control, trial):
         for i, j in zip(*[json.loads(x["metadata_utf8"].tobytes())["rows"] for x in (a, b)], strict=True):
             assert i["alignment"] == j["alignment"]
         count = len(a["source_token_ids"])
-    assert read(control / "outcomes.json") == read(trial / "outcomes.json")
-    raw = [
-        torch.cat(torch.load(p / "observed_logps.pt", weights_only=True, map_location="cpu"))
-        for p in (control, trial)
-    ]
-    diff = (raw[1].double() - raw[0]).abs()
+        lengths = np.diff(a['native_teacher_token_ids_offsets'])
+    outcomes = read(control / "outcomes.json")
+    assert outcomes == read(trial / "outcomes.json")
+    left, right = [torch.load(p / "observed_logps.pt", weights_only=True, map_location="cpu")
+                   for p in (control, trial)]
+    parts, skipped = [], 0
+    for row, n, x, y in zip(outcomes['rows'], lengths, left, right, strict=True):
+        assert x.shape == (n,)
+        if n and y.numel() == 0 and not row['correct'] and not row['wrong']:
+            skipped += 1
+            continue
+        assert y.shape == x.shape
+        parts.append((y.double() - x).abs())
+    diff = torch.cat(parts) if parts else torch.empty(0)
     assert torch.isfinite(diff).all()
     return dict(
         identical_student_tokens=count,
+        skipped_invalid=skipped,
         teacher_tokens=diff.numel(),
-        teacher_mae=float(diff.mean()),
-        teacher_max=float(diff.max()),
+        teacher_mae=float(diff.mean()) if diff.numel() else None,
+        teacher_max=float(diff.max()) if diff.numel() else None,
         teacher_exact=int((diff == 0).sum()),
     )
 

@@ -243,7 +243,7 @@ def main():
 
 
 def generate(rows, seeds, tokenizer_path, rollout, sampling, plan, standalone_ckpt, receipt, identity, eval_step,
-             *, enable_thinking=False):
+             *, enable_thinking=False, engine_audit=None):
     from transformers import AutoTokenizer
     from vllm import LLM, SamplingParams
 
@@ -308,6 +308,21 @@ def generate(rows, seeds, tokenizer_path, rollout, sampling, plan, standalone_ck
             **{k: rollout[k] for k in engine_options if k in rollout},
             **rollout['engine_kwargs']['vllm'],
         )
+    if engine_audit is not None:
+        from vllm import envs
+
+        engine = llm.llm_engine
+        config = engine.vllm_config
+        engine_audit.update(
+            version=version('vllm'),
+            client=type(engine.engine_core).__name__,
+            multiprocessing=envs.VLLM_ENABLE_V1_MULTIPROCESSING,
+            batch_invariant=envs.VLLM_BATCH_INVARIANT,
+            async_scheduling=config.scheduler_config.async_scheduling,
+            max_model_len=config.model_config.max_model_len,
+            seed=plan['seed'],
+        )
+        print('pilot engine', engine_audit, flush=True)
     tok = llm.get_tokenizer()
     added = tok.get_added_vocab()
     banned = [added[t] for t in ('<|image_pad|>', '<|video_pad|>') if t in added]
